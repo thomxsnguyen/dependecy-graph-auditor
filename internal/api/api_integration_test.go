@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/thomxsnguyen/mini-distributed-job-api/internal/auditor"
 	"github.com/thomxsnguyen/mini-distributed-job-api/internal/engine"
@@ -34,7 +35,7 @@ func (f advisoriesFixture) Query(context.Context, string, string) ([]risk.Adviso
 func TestScanContractsAndPersistedRestart(t *testing.T) {
 	db := testdb.New(t)
 	repo := scan.NewRepository(db)
-	rs := &risk.Service{DB: db, Repo: repo, Advisories: advisoriesFixture{}}
+	rs := &risk.Service{DB: db, Repo: repo, Advisories: advisoriesFixture{}, Signals: signalsFixture{}}
 	handler := (&API{Repo: repo, Risk: rs}).Handler()
 	request := func(method, path, body string, want int) *httptest.ResponseRecorder {
 		t.Helper()
@@ -92,4 +93,10 @@ func TestScanContractsAndPersistedRestart(t *testing.T) {
 	if status.Status != "partial" {
 		t.Fatal(w.Body.String())
 	}
+}
+
+type signalsFixture struct{}
+
+func (signalsFixture) Evaluate(context.Context, scan.Node, time.Time) (risk.Evaluation, error) {
+	return risk.Evaluation{Coverage: map[string]risk.Coverage{"maintenance": {State: "complete"}, "release_anomalies": {State: "complete"}}}, nil
 }

@@ -37,7 +37,7 @@ func run() error {
 		return err
 	}
 	repo := scan.NewRepository(db)
-	rs := &risk.Service{DB: db, Repo: repo, Advisories: risk.NewOSV()}
+	rs := &risk.Service{DB: db, Repo: repo, Advisories: risk.NewOSV(), Signals: risk.Signals{Source: risk.NewNPMHistory(), Rules: risk.DefaultThresholds()}}
 	app := &api.API{Repo: repo, Risk: rs}
 	e := &engine.Engine{DB: db, Repo: repo, Risk: rs, Registry: auditor.NewNpmClient()}
 	workerDone := make(chan struct{})

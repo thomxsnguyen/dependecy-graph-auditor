@@ -3,7 +3,9 @@ package risk
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"github.com/jackc/pgx/v5"
 	"strings"
 	"time"
 
@@ -15,6 +17,7 @@ type Service struct {
 	DB         *pgxpool.Pool
 	Repo       *scan.Repository
 	Advisories AdvisorySource
+	Signals    Evaluator
 }
 
 func (s *Service) Load(ctx context.Context, id string) (Report, error) {
@@ -30,6 +33,8 @@ func (s *Service) Load(ctx context.Context, id string) (Report, error) {
 func (s *Service) Analyze(ctx context.Context, id string) (Report, error) {
 	if r, err := s.Load(ctx, id); err == nil {
 		return r, nil
+	} else if !errors.Is(err, pgx.ErrNoRows) {
+		return Report{}, err
 	}
 	status, err := s.Repo.Status(ctx, id)
 	if err != nil {
@@ -83,6 +88,58 @@ func (s *Service) Analyze(ctx context.Context, id string) (Report, error) {
 	if cov.State != "complete" && r.Status == "completed" {
 		r.Status = "partial"
 	}
+	for _, dim := range []string{"maintenance", "release_anomalies"} {
+		r.Coverage[dim] = Coverage{State: "complete", Errors: []string{}}
+	}
+	for _, n := range g.Nodes {
+		if n.Ecosystem != "npm" {
+			continue
+		}
+		for _, dim := range []string{"maintenance", "release_anomalies"} {
+			c := r.Coverage[dim]
+			c.Expected++
+			r.Coverage[dim] = c
+		}
+		var evaluation Evaluation
+		var sourceErr error
+		if s.Signals == nil {
+			sourceErr = errors.New("npm history evaluator not configured")
+		} else {
+			evaluation, sourceErr = s.Signals.Evaluate(ctx, n, now)
+		}
+		for _, dim := range []string{"maintenance", "release_anomalies"} {
+			c := r.Coverage[dim]
+			if sourceErr != nil {
+				c.Errors = append(c.Errors, key(n.Name, n.Version)+": "+sourceErr.Error())
+			} else if evaluation.Coverage[dim].State == "complete" {
+				c.Observed++
+			} else {
+				c.Errors = append(c.Errors, key(n.Name, n.Version)+": incomplete history")
+			}
+			r.Coverage[dim] = c
+		}
+		if sourceErr != nil {
+			continue
+		}
+		data, _ := json.Marshal(evaluation.Observation)
+		r.Sources["npm:"+key(n.Name, n.Version)] = data
+		for _, f := range evaluation.Findings {
+			f.Path = paths[key(n.Name, n.Version)]
+			if len(f.Path) > 64 {
+				f.Path = append(append([]string{}, f.Path[:63]...), "… path truncated")
+			}
+			f.Direct = (status.LocalRoot && len(paths[key(n.Name, n.Version)]) == 2) || (!status.LocalRoot && n.Name == status.RootName && n.Version == status.RequestedVersion)
+			r.Findings = append(r.Findings, f)
+		}
+	}
+	for _, dim := range []string{"maintenance", "release_anomalies"} {
+		c := r.Coverage[dim]
+		if c.Expected != c.Observed || len(g.Unresolved) > 0 {
+			c.State = "unknown"
+		}
+		r.Coverage[dim] = c
+	}
+	ProvisionalScores(&r)
 	if err = s.save(ctx, r); err != nil {
 		return Report{}, err
 	}

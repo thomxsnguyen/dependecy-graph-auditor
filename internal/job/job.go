@@ -25,6 +25,7 @@ const DefaultMaxAttempts = 5
 // Job is the generic unit of work submitted to the queue.
 // It carries a type identifier, an arbitrary payload, and its current status.
 type Job struct {
+	ClaimToken  string // scan lease ownership; generic queue jobs leave empty
 	ID          string
 	Type        string
 	Payload     json.RawMessage

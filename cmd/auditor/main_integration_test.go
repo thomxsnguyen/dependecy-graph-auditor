@@ -83,12 +83,21 @@ func setupPhase5IntegrationDB(t *testing.T) *phase5IntegrationDB {
 		t.Fatalf("apply migration: %v", err)
 	}
 
-	scanMigration, err := os.ReadFile(filepath.Join(filepath.Dir(filename), "../../db/migrations/002_scans.sql"))
+	allMigrations, err := filepath.Glob(filepath.Join(filepath.Dir(filename), "../../db/migrations/*.sql"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := pool.Exec(ctx, string(scanMigration)); err != nil {
-		t.Fatal(err)
+	for _, file := range allMigrations {
+		if filepath.Base(file) == "001_jobs.sql" {
+			continue
+		}
+		data, err := os.ReadFile(file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err = pool.Exec(ctx, string(data)); err != nil {
+			t.Fatal(err)
+		}
 	}
 
 	t.Cleanup(func() {

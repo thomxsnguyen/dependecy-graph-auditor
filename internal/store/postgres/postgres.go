@@ -68,6 +68,7 @@ func (s *Store) AcquireJob(ctx context.Context) (job.Job, bool, error) {
 			SELECT id
 			FROM jobs
 			WHERE status = $1
+              AND type <> 'scan_package'
 			  AND scheduled_at <= NOW()
 			ORDER BY scheduled_at, created_at
 			FOR UPDATE SKIP LOCKED
@@ -159,7 +160,7 @@ func (s *Store) ReclaimStuckJobs(ctx context.Context) (int, error) {
 	tag, err := s.pool.Exec(ctx, `
 		UPDATE jobs
 		SET status = $1
-		WHERE status = $2
+		WHERE status = $2 AND type <> 'scan_package'
 	`, job.StatusPending, job.StatusRunning)
 	if err != nil {
 		return 0, fmt.Errorf("reclaim stuck jobs: %w", err)

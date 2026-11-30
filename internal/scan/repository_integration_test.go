@@ -173,6 +173,9 @@ func TestPinnedGraphCyclesDiamondsVersionsAndIsolation(t *testing.T) {
 	_ = json.Unmarshal(payload, &p)
 	j, _, _ := r.claim(ctx, id)
 	j.ID = jID
+	if err = r.pool.QueryRow(ctx, `SELECT lease_token FROM jobs WHERE id=$1`, jID).Scan(&j.ClaimToken); err != nil {
+		t.Fatal(err)
+	}
 	if err = r.commit(ctx, id, j, p, &auditor.PackageMetadata{Name: p.Name, Version: "1.0.0"}); err != nil {
 		t.Fatal(err)
 	}
@@ -245,6 +248,9 @@ func TestAtomicRollbackAndRetry(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if _, err = r.pool.Exec(ctx, `UPDATE jobs SET lease_until=clock_timestamp()-interval '1 second' WHERE id=$1`, j.ID); err != nil {
+		t.Fatal(err)
+	}
 	run(t, r, id, fixture{"root@1.0.0": m, "child@1.0.0": meta("child", "1.0.0", nil)})
 	g, _ = r.Graph(ctx, id)
 	if len(g.Nodes) != 2 || len(g.Edges) != 1 {
@@ -304,7 +310,7 @@ func TestRetryExhaustionAndUnknownCoverage(t *testing.T) {
 	}
 }
 
-func TestSingleExecutorRejectsConcurrentStartup(t *testing.T) {
+func TestHealthyLeaseNotReclaimedByConcurrentStartup(t *testing.T) {
 	r, _, _ := testDB(t)
 	id := create(t, r, Request{Name: "root", Version: "1.0.0"})
 	entered := make(chan struct{})
@@ -324,12 +330,27 @@ func TestSingleExecutorRejectsConcurrentStartup(t *testing.T) {
 	case <-ctx.Done():
 		t.Fatal("executor never entered")
 	}
-	err := r.Run(ctx, id, reg, RunOptions{Workers: 1})
-	close(release)
-	if err == nil || !strings.Contains(err.Error(), "another scan executor") {
-		t.Fatalf("concurrent startup: %v", err)
+	var token string
+	if err := r.pool.QueryRow(ctx, `SELECT lease_token FROM jobs WHERE scan_id=$1`, id).Scan(&token); err != nil {
+		t.Fatal(err)
 	}
-	if err = <-result; err != nil {
+	second, stop := context.WithCancel(ctx)
+	other := make(chan error, 1)
+	go func() { other <- r.Run(second, id, reg, RunOptions{Workers: 1}) }()
+	time.Sleep(30 * time.Millisecond)
+	stop()
+	if err := <-other; err != nil {
+		t.Fatal(err)
+	}
+	var current string
+	if err := r.pool.QueryRow(ctx, `SELECT lease_token FROM jobs WHERE scan_id=$1`, id).Scan(&current); err != nil {
+		t.Fatal(err)
+	}
+	if token != current {
+		t.Fatal("healthy work reclaimed")
+	}
+	close(release)
+	if err := <-result; err != nil {
 		t.Fatal(err)
 	}
 }
@@ -349,7 +370,7 @@ func TestRestartProcessHelper(t *testing.T) {
 		m := meta(n, v, map[string]string{"child": "1.0.0"})
 		return &m, nil
 	})
-	if err := r.Run(context.Background(), os.Getenv("M1_SCAN"), reg, RunOptions{Workers: 1}); err != nil {
+	if err := r.Run(context.Background(), os.Getenv("M1_SCAN"), reg, RunOptions{Workers: 1, LeaseDuration: 150 * time.Millisecond}); err != nil {
 		t.Fatal(err)
 	}
 }

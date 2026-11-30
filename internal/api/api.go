@@ -10,13 +10,16 @@ import (
 	"strconv"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/thomxsnguyen/mini-distributed-job-api/internal/monitor"
 	"github.com/thomxsnguyen/mini-distributed-job-api/internal/risk"
 	"github.com/thomxsnguyen/mini-distributed-job-api/internal/scan"
 )
 
 type API struct {
-	Repo *scan.Repository
-	Risk *risk.Service
+	Monitor *monitor.Service
+	Repo    *scan.Repository
+	Risk    *risk.Service
 }
 
 func (a *API) Handler() http.Handler {
@@ -25,6 +28,15 @@ func (a *API) Handler() http.Handler {
 	mux.HandleFunc("GET /scans/{id}", a.status)
 	mux.HandleFunc("GET /scans/{id}/report", a.report)
 	mux.HandleFunc("GET /scans/{id}/graph", a.graph)
+	if a.Monitor != nil {
+		mux.HandleFunc("POST /watchlist", a.addWatch)
+		mux.HandleFunc("GET /watchlist", a.listWatches)
+		mux.HandleFunc("DELETE /watchlist/{id}", a.removeWatch)
+		mux.HandleFunc("GET /history", a.history)
+		mux.HandleFunc("GET /scans/{id}/changes", a.changes)
+		mux.HandleFunc("GET /compare", a.compare)
+		mux.HandleFunc("GET /metrics", a.metrics)
+	}
 	return mux
 }
 func JSON(w http.ResponseWriter, status int, v any) {
@@ -174,4 +186,94 @@ func (a *API) graph(w http.ResponseWriter, r *http.Request) {
 		TotalNodes int  `json:"total_nodes"`
 		TotalEdges int  `json:"total_edges"`
 	}{g, truncated, totalNodes, totalEdges})
+}
+
+func (a *API) addWatch(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Package  string `json:"package"`
+		Version  string `json:"version"`
+		Interval int    `json:"interval_seconds"`
+	}
+	if !Decode(w, r, &body) {
+		return
+	}
+	if err := scan.Validate(scan.Request{Name: body.Package, Version: body.Version}); err != nil {
+		Error(w, 400, "invalid_package", err.Error())
+		return
+	}
+	if body.Interval < 60 || body.Interval > 31536000 {
+		Error(w, 400, "invalid_interval", "interval_seconds must be between 60 and 31536000")
+		return
+	}
+	id, err := a.Monitor.Add(r.Context(), body.Package, body.Version, body.Interval)
+	if err != nil {
+		var pg *pgconn.PgError
+		if errors.As(err, &pg) && pg.Code == "23505" {
+			Error(w, 409, "already_watched", "this package/version is already watched")
+			return
+		}
+		failure(w, err)
+		return
+	}
+	JSON(w, 201, map[string]string{"id": id})
+}
+func (a *API) listWatches(w http.ResponseWriter, r *http.Request) {
+	list, err := a.Monitor.List(r.Context())
+	if err != nil {
+		failure(w, err)
+		return
+	}
+	JSON(w, 200, list)
+}
+func (a *API) removeWatch(w http.ResponseWriter, r *http.Request) {
+	if err := a.Monitor.Remove(r.Context(), r.PathValue("id")); err != nil {
+		failure(w, err)
+		return
+	}
+	w.WriteHeader(204)
+}
+func (a *API) history(w http.ResponseWriter, r *http.Request) {
+	list, err := a.Monitor.History(r.Context(), r.URL.Query().Get("package"), r.URL.Query().Get("version"))
+	if err != nil {
+		failure(w, err)
+		return
+	}
+	JSON(w, 200, list)
+}
+func (a *API) changes(w http.ResponseWriter, r *http.Request) {
+	c, err := a.Monitor.Changes(r.Context(), r.PathValue("id"))
+	if err != nil {
+		failure(w, err)
+		return
+	}
+	JSON(w, 200, c)
+}
+func (a *API) compare(w http.ResponseWriter, r *http.Request) {
+	left, err := a.Risk.Load(r.Context(), r.URL.Query().Get("left"))
+	if err != nil {
+		failure(w, err)
+		return
+	}
+	right, err := a.Risk.Load(r.Context(), r.URL.Query().Get("right"))
+	if err != nil {
+		failure(w, err)
+		return
+	}
+	left.Sources = nil
+	right.Sources = nil
+	changes := monitor.Compare(left, right)
+	if right.Status != "completed" {
+		changes.Removed = nil
+	}
+	left.Findings = nil
+	right.Findings = nil
+	JSON(w, 200, map[string]any{"left": left, "right": right, "changes": changes})
+}
+func (a *API) metrics(w http.ResponseWriter, r *http.Request) {
+	m, err := a.Monitor.Metrics(r.Context())
+	if err != nil {
+		failure(w, err)
+		return
+	}
+	JSON(w, 200, m)
 }

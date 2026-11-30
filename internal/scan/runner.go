@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/jackc/pgx/v5"
+	"log/slog"
 	"sync"
 	"time"
 
@@ -19,12 +21,12 @@ type RunOptions struct {
 	PollInterval    time.Duration
 	ShutdownTimeout time.Duration
 	Backoff         func(int) time.Duration
+	LeaseDuration   time.Duration
 }
 
-// Run supports one executor per database schema. A session advisory lock is
-// acquired BEFORE recovery; concurrent startup fails instead of reclaiming live
-// work. This is intentionally not a lease-based multi-process worker system.
-// Cancellation stops claims and drains active jobs up to ShutdownTimeout.
+// Run uses renewable ownership tokens. Expired work can be claimed by another
+// process, and every graph commit is fenced against a stale or expired owner.
+// Cancellation stops claims and drains active work within ShutdownTimeout.
 func (r *Repository) Run(ctx context.Context, id string, registry auditor.RegistryClient, opts RunOptions) error {
 	if opts.Workers <= 0 {
 		opts.Workers = 10
@@ -41,32 +43,13 @@ func (r *Repository) Run(ctx context.Context, id string, registry auditor.Regist
 	if _, err := r.Status(ctx, id); err != nil {
 		return err
 	}
-	conn, err := r.pool.Acquire(ctx)
-	if err != nil {
-		return err
+	if opts.LeaseDuration <= 0 {
+		opts.LeaseDuration = 30 * time.Second
 	}
-	defer conn.Release()
-	var acquired bool
-	err = conn.QueryRow(ctx, `SELECT pg_try_advisory_lock(hashtext(current_schema()),hashtext('scan-runner-m1'))`).Scan(&acquired)
-	if err != nil {
-		return err
+	if opts.LeaseDuration < 30*time.Millisecond {
+		return errors.New("lease duration must be at least 30ms")
 	}
-	if !acquired {
-		return errors.New("another scan executor is active; M1 supports one executor per schema")
-	}
-	defer func() {
-		cleanup, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer cancel()
-		// If the lock cannot be explicitly released, close the physical connection;
-		// never return a session-level advisory lock to the pool.
-		if _, err := conn.Exec(cleanup, `SELECT pg_advisory_unlock(hashtext(current_schema()),hashtext('scan-runner-m1'))`); err != nil {
-			_ = conn.Conn().Close(cleanup)
-		}
-	}()
-	if _, err = r.pool.Exec(ctx, `UPDATE jobs SET status='pending' WHERE scan_id=$1 AND type=$2 AND status='running'`, id, jobType); err != nil {
-		return err
-	}
-	if _, err = r.Refresh(ctx, id); err != nil {
+	if _, err := r.Refresh(ctx, id); err != nil {
 		return err
 	}
 
@@ -99,7 +82,7 @@ func (r *Repository) Run(ctx context.Context, id string, registry auditor.Regist
 		go func() {
 			defer wg.Done()
 			for stopCtx.Err() == nil {
-				j, found, err := r.claim(stopCtx, id)
+				j, found, err := r.claimWithLease(stopCtx, id, opts.LeaseDuration)
 				if err != nil {
 					if stopCtx.Err() == nil {
 						errCh <- err
@@ -128,7 +111,10 @@ func (r *Repository) Run(ctx context.Context, id string, registry auditor.Regist
 					}
 					continue
 				}
-				if _, err = handler.Handle(workCtx, j); err != nil {
+				if _, err = r.handleLeased(workCtx, handler, j, opts.LeaseDuration); err != nil {
+					if errors.Is(err, ErrLeaseLost) {
+						continue
+					}
 					if workCtx.Err() != nil {
 						errCh <- workCtx.Err()
 						cancelStop()
@@ -144,6 +130,9 @@ func (r *Repository) Run(ctx context.Context, id string, registry auditor.Regist
 						delay = sourceError.RetryAfter
 					}
 					if err = r.fail(workCtx, id, j, p, err, delay); err != nil {
+						if errors.Is(err, ErrLeaseLost) {
+							continue
+						}
 						errCh <- err
 						cancelStop()
 						return
@@ -161,7 +150,7 @@ func (r *Repository) Run(ctx context.Context, id string, registry auditor.Regist
 	}
 	cleanup, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	_, err = r.Refresh(cleanup, id)
+	_, err := r.Refresh(cleanup, id)
 	return err
 }
 
@@ -180,9 +169,28 @@ func (h *crawlHandler) Handle(ctx context.Context, j job.Job) ([]job.Job, error)
 	if err := json.Unmarshal(j.Payload, &p); err != nil {
 		return nil, fmt.Errorf("parse scan job: %w", err)
 	}
-	meta, err := h.registry.FetchPackage(ctx, p.Name, p.Version)
-	if err != nil {
-		return nil, err
+	var meta *auditor.PackageMetadata
+	var err error
+	if _, exact := ms.StrictNewVersion(p.Version); exact == nil && h.repo != nil {
+		meta, err = h.repo.cachedMetadata(ctx, h.scanID, p.Name, p.Version)
+		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			return nil, err
+		}
+	}
+	if meta == nil {
+		if h.repo != nil {
+			tag, err := h.repo.pool.Exec(ctx, `UPDATE jobs SET metadata_fetches=metadata_fetches+1 WHERE id=$1 AND lease_token=$2 AND status='running' AND lease_until>clock_timestamp()`, j.ID, j.ClaimToken)
+			if err != nil {
+				return nil, err
+			}
+			if tag.RowsAffected() != 1 {
+				return nil, ErrLeaseLost
+			}
+		}
+		meta, err = h.registry.FetchPackage(ctx, p.Name, p.Version)
+		if err != nil {
+			return nil, err
+		}
 	}
 	if meta == nil || meta.Name != p.Name {
 		return nil, errors.New("registry returned a mismatched package identity")
@@ -194,4 +202,43 @@ func (h *crawlHandler) Handle(ctx context.Context, j job.Job) ([]job.Job, error)
 		return nil, errors.New("registry returned a different version for an exact request")
 	}
 	return nil, h.repo.commit(ctx, h.scanID, j, p, meta)
+}
+
+func (r *Repository) handleLeased(ctx context.Context, h job.Handler, j job.Job, ttl time.Duration) ([]job.Job, error) {
+	work, cancel := context.WithCancel(ctx)
+	defer cancel()
+	stopped := make(chan struct{})
+	heartbeatDone := make(chan error, 1)
+	go func() {
+		ticker := time.NewTicker(ttl / 3)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-stopped:
+				heartbeatDone <- nil
+				return
+			case <-work.Done():
+				heartbeatDone <- work.Err()
+				return
+			case <-ticker.C:
+				if err := r.heartbeat(work, j, ttl); err != nil {
+					cancel()
+					heartbeatDone <- err
+					return
+				}
+			}
+		}
+	}()
+	started := time.Now()
+	children, err := h.Handle(work, j)
+	slog.Info("scan job processed", "job_id", j.ID, "duration_ms", time.Since(started).Milliseconds(), "attempt", j.Attempts, "error", err)
+	close(stopped)
+	heartbeatErr := <-heartbeatDone
+	if err == nil {
+		return children, nil
+	} // commit completed while the heartbeat stopped
+	if heartbeatErr != nil && errors.Is(heartbeatErr, ErrLeaseLost) {
+		return nil, ErrLeaseLost
+	}
+	return nil, err
 }

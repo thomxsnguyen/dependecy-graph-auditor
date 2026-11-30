@@ -27,13 +27,29 @@ func (r *Repository) Create(ctx context.Context, req Request) (string, error) {
 	if err := Validate(req); err != nil {
 		return "", err
 	}
-	id := job.NewJobID()
 	tx, err := r.pool.Begin(ctx)
 	if err != nil {
 		return "", err
 	}
 	defer tx.Rollback(ctx)
-	config := `{"resolver":"npm-registry-v1","installed_tree":false,"single_process":true}`
+	id, err := r.CreateTx(ctx, tx, req)
+	if err != nil {
+		return "", err
+	}
+	if err = tx.Commit(ctx); err != nil {
+		return "", err
+	}
+	return id, nil
+}
+
+// CreateTx allows a scheduler occurrence and its scan to commit atomically.
+func (r *Repository) CreateTx(ctx context.Context, tx pgx.Tx, req Request) (string, error) {
+	if err := Validate(req); err != nil {
+		return "", err
+	}
+	id := job.NewJobID()
+	var err error
+	config := `{"resolver":"npm-registry-v1","installed_tree":false,"execution":"leased"}`
 	_, err = tx.Exec(ctx, `INSERT INTO scans(id,root_name,requested_version,local_root,configuration) VALUES($1,$2,$3,$4,$5::jsonb)`, id, req.Name, req.Version, req.Local, config)
 	if err != nil {
 		return "", err
@@ -56,9 +72,6 @@ func (r *Repository) Create(ctx context.Context, req Request) (string, error) {
 			return "", err
 		}
 	}
-	if err = tx.Commit(ctx); err != nil {
-		return "", err
-	}
 	return id, nil
 }
 
@@ -73,18 +86,36 @@ func insertWork(ctx context.Context, tx pgx.Tx, scanID string, p Payload) error 
 
 // claim is called only by an available worker. No startup prefetch or recursive
 // channel sends can consume dispatch capacity.
+var ErrLeaseLost = errors.New("scan job lease lost")
+
 func (r *Repository) claim(ctx context.Context, scanID string) (job.Job, bool, error) {
+	return r.claimWithLease(ctx, scanID, 30*time.Second)
+}
+func (r *Repository) claimWithLease(ctx context.Context, scanID string, ttl time.Duration) (job.Job, bool, error) {
 	var j job.Job
+	token := job.NewJobID()
 	err := r.pool.QueryRow(ctx, `WITH next AS (
- SELECT id FROM jobs WHERE scan_id=$1 AND type=$2 AND status='pending' AND scheduled_at<=NOW()
+ SELECT id FROM jobs WHERE scan_id=$1 AND type=$2 AND
+ ((status='pending' AND scheduled_at<=clock_timestamp()) OR
+  (status='running' AND (lease_until IS NULL OR lease_until<=clock_timestamp())))
  ORDER BY scheduled_at,created_at FOR UPDATE SKIP LOCKED LIMIT 1)
- UPDATE jobs j SET status='running' FROM next WHERE j.id=next.id
- RETURNING j.id,j.type,j.payload,j.attempts,j.max_attempts,j.scheduled_at`, scanID, jobType).Scan(&j.ID, &j.Type, &j.Payload, &j.Attempts, &j.MaxAttempts, &j.ScheduledAt)
+ UPDATE jobs j SET status='running',started_at=clock_timestamp(),lease_token=$3,lease_until=clock_timestamp()+$4::interval FROM next WHERE j.id=next.id
+ RETURNING j.id,j.type,j.payload,j.attempts,j.max_attempts,j.scheduled_at,j.lease_token`, scanID, jobType, token, fmt.Sprintf("%f seconds", ttl.Seconds())).Scan(&j.ID, &j.Type, &j.Payload, &j.Attempts, &j.MaxAttempts, &j.ScheduledAt, &j.ClaimToken)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return j, false, nil
 	}
 	j.Status = job.StatusRunning
 	return j, err == nil, err
+}
+func (r *Repository) heartbeat(ctx context.Context, j job.Job, ttl time.Duration) error {
+	tag, err := r.pool.Exec(ctx, `UPDATE jobs SET lease_until=clock_timestamp()+$3::interval WHERE id=$1 AND lease_token=$2 AND status='running' AND lease_until>clock_timestamp()`, j.ID, j.ClaimToken, fmt.Sprintf("%f seconds", ttl.Seconds()))
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() != 1 {
+		return ErrLeaseLost
+	}
+	return nil
 }
 
 // commit records the incoming exact edge even for an existing node (diamonds,
@@ -100,9 +131,16 @@ func (r *Repository) commit(ctx context.Context, scanID string, j job.Job, p Pay
 	if err = tx.QueryRow(ctx, `SELECT id FROM scans WHERE id=$1 FOR UPDATE`, scanID).Scan(&locked); err != nil {
 		return err
 	}
-	var state string
-	if err = tx.QueryRow(ctx, `SELECT status FROM jobs WHERE id=$1 AND scan_id=$2 FOR UPDATE`, j.ID, scanID).Scan(&state); err != nil {
+	var state, token string
+	var alive bool
+	if err = tx.QueryRow(ctx, `SELECT status,COALESCE(lease_token,''),COALESCE(lease_until>clock_timestamp(),false) FROM jobs WHERE id=$1 AND scan_id=$2 FOR UPDATE`, j.ID, scanID).Scan(&state, &token, &alive); err != nil {
 		return err
+	}
+	if token != j.ClaimToken {
+		return ErrLeaseLost
+	}
+	if state == "running" && !alive {
+		return ErrLeaseLost
 	}
 	if state == "completed" {
 		return nil
@@ -132,9 +170,12 @@ func (r *Repository) commit(ctx context.Context, scanID string, j job.Job, p Pay
 			}
 		}
 	}
-	_, err = tx.Exec(ctx, `UPDATE jobs SET status='completed' WHERE id=$1 AND scan_id=$2`, j.ID, scanID)
+	tag, err = tx.Exec(ctx, `UPDATE jobs SET status='completed',finished_at=clock_timestamp(),lease_until=NULL WHERE id=$1 AND scan_id=$2 AND lease_token=$3 AND lease_until>clock_timestamp()`, j.ID, scanID, j.ClaimToken)
 	if err != nil {
 		return err
+	}
+	if tag.RowsAffected() != 1 {
+		return ErrLeaseLost
 	}
 	return tx.Commit(ctx)
 }
@@ -145,9 +186,16 @@ func (r *Repository) fail(ctx context.Context, scanID string, j job.Job, p Paylo
 		return err
 	}
 	defer tx.Rollback(ctx)
-	var state string
-	if err = tx.QueryRow(ctx, `SELECT status FROM jobs WHERE id=$1 AND scan_id=$2 FOR UPDATE`, j.ID, scanID).Scan(&state); err != nil {
+	var state, token string
+	var alive bool
+	if err = tx.QueryRow(ctx, `SELECT status,COALESCE(lease_token,''),COALESCE(lease_until>clock_timestamp(),false) FROM jobs WHERE id=$1 AND scan_id=$2 FOR UPDATE`, j.ID, scanID).Scan(&state, &token, &alive); err != nil {
 		return err
+	}
+	if token != j.ClaimToken {
+		return ErrLeaseLost
+	}
+	if state == "running" && !alive {
+		return ErrLeaseLost
 	}
 	// An already committed or rescheduled delivery cannot create a second
 	// terminal record. M1 has a single executor; leases remain a later concern.
@@ -156,9 +204,9 @@ func (r *Repository) fail(ctx context.Context, scanID string, j job.Job, p Paylo
 	}
 	j.Attempts++
 	if j.Attempts < j.MaxAttempts {
-		_, err = tx.Exec(ctx, `UPDATE jobs SET status='pending',attempts=$2,scheduled_at=NOW()+$3::interval WHERE id=$1 AND scan_id=$4 AND status='running'`, j.ID, j.Attempts, fmt.Sprintf("%f seconds", delay.Seconds()), scanID)
+		_, err = tx.Exec(ctx, `UPDATE jobs SET status='pending',attempts=$2,last_error=$5,scheduled_at=NOW()+$3::interval WHERE id=$1 AND scan_id=$4 AND status='running'`, j.ID, j.Attempts, fmt.Sprintf("%f seconds", delay.Seconds()), scanID, cause.Error())
 	} else {
-		_, err = tx.Exec(ctx, `UPDATE jobs SET status='dead_lettered',attempts=$2 WHERE id=$1 AND scan_id=$3 AND status='running'`, j.ID, j.Attempts, scanID)
+		_, err = tx.Exec(ctx, `UPDATE jobs SET status='dead_lettered',attempts=$2,last_error=$4,finished_at=clock_timestamp() WHERE id=$1 AND scan_id=$3 AND status='running'`, j.ID, j.Attempts, scanID, cause.Error())
 		if err != nil {
 			return err
 		}
@@ -170,6 +218,13 @@ func (r *Repository) fail(ctx context.Context, scanID string, j job.Job, p Paylo
 	}
 	if err != nil {
 		return err
+	}
+	var valid bool
+	if err = tx.QueryRow(ctx, `SELECT lease_token=$2 AND lease_until>clock_timestamp() FROM jobs WHERE id=$1`, j.ID, j.ClaimToken).Scan(&valid); err != nil {
+		return err
+	}
+	if !valid {
+		return ErrLeaseLost
 	}
 	return tx.Commit(ctx)
 }
@@ -280,4 +335,17 @@ func Validate(req Request) error {
 		return errors.New("local root version must be empty")
 	}
 	return nil
+}
+
+// cachedMetadata reuses this scan's committed observation for an exact version.
+// It cannot borrow observations across scans or assume a range is unchanged.
+func (r *Repository) cachedMetadata(ctx context.Context, id, name, version string) (*auditor.PackageMetadata, error) {
+	var data []byte
+	err := r.pool.QueryRow(ctx, `SELECT metadata FROM scan_packages WHERE scan_id=$1 AND ecosystem='npm' AND name=$2 AND version=$3`, id, name, version).Scan(&data)
+	if err != nil {
+		return nil, err
+	}
+	var meta auditor.PackageMetadata
+	err = json.Unmarshal(data, &meta)
+	return &meta, err
 }

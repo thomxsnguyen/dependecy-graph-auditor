@@ -14,6 +14,7 @@ import (
 	"github.com/thomxsnguyen/mini-distributed-job-api/internal/api"
 	"github.com/thomxsnguyen/mini-distributed-job-api/internal/auditor"
 	"github.com/thomxsnguyen/mini-distributed-job-api/internal/engine"
+	"github.com/thomxsnguyen/mini-distributed-job-api/internal/monitor"
 	"github.com/thomxsnguyen/mini-distributed-job-api/internal/risk"
 	"github.com/thomxsnguyen/mini-distributed-job-api/internal/scan"
 )
@@ -38,13 +39,16 @@ func run() error {
 	}
 	repo := scan.NewRepository(db)
 	rs := &risk.Service{DB: db, Repo: repo, Advisories: risk.NewOSV(), Signals: risk.Signals{Source: risk.NewNPMHistory(), Rules: risk.DefaultThresholds()}}
-	app := &api.API{Repo: repo, Risk: rs}
-	e := &engine.Engine{DB: db, Repo: repo, Risk: rs, Registry: auditor.NewNpmClient()}
+	mon := &monitor.Service{DB: db, Repo: repo, Risk: rs}
+	app := &api.API{Repo: repo, Risk: rs, Monitor: mon}
+	e := &engine.Engine{DB: db, Repo: repo, Risk: rs, Registry: auditor.NewNpmClient(), Monitor: mon}
 	workerDone := make(chan struct{})
 	go func() { defer close(workerDone); e.Run(ctx) }()
 	mux := http.NewServeMux()
-	mux.Handle("/scans", app.Handler())
-	mux.Handle("/scans/", app.Handler())
+	handler := app.Handler()
+	for _, path := range []string{"/scans", "/scans/", "/watchlist", "/watchlist/", "/history", "/compare", "/metrics"} {
+		mux.Handle(path, handler)
+	}
 	mux.Handle("/", http.FileServer(http.Dir("web/dist")))
 	addr := os.Getenv("LISTEN_ADDR")
 	if addr == "" {

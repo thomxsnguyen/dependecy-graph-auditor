@@ -1,72 +1,90 @@
 # Architecture
 
-## Current M1 execution path
+The application remains modular Go with PostgreSQL as the durable queue and
+source of historical evidence. There is no external broker or microservice split.
 
-The CLI uses `internal/scan.Repository` for creation, processing, status and graph
-retrieval. PostgreSQL stores both pending work and historical scan observations.
-The application remains modular Go; it has no HTTP server or external broker.
+## Submission and traversal
 
-1. Create a scan and root work in one transaction. A local manifest instead
-   creates an explicit local root node and one job per declared dependency/kind.
-2. Acquire a session advisory lock for the database schema. Reject a second
-   executor; only then return this scan's interrupted running jobs to pending.
-3. Start a fixed number of goroutines. Each claims one eligible job when free,
-   using `FOR UPDATE SKIP LOCKED`; there is no dispatch buffer to saturate.
-4. Fetch and resolve metadata through the existing `RegistryClient`, outside a
-   transaction. Verify package identity and exact version before writing.
-5. In one short transaction, lock the scan and job, insert the observation if
-   new, persist the exact incoming edge, insert unique child work for a newly
-   observed node, and complete the parent. Roll back everything on failure.
-6. Schedule failed work using the existing jittered backoff and `Retry-After`
-   where supplied. Exhaustion commits job status, DLQ and unresolved evidence
-   together. A source failure does not create an exact target node.
-7. Derive traversal status from durable pending/running/exhausted jobs, including
-   future retries. Render the report from persisted graph observations.
+`cmd/server` serves the React build and REST API. `POST /scans` validates an npm
+name and exact version and creates the scan/root work transactionally. The retained
+CLI can also submit local manifests, represented by an explicit local root.
 
-The crawl handler retains the `job.Handler` contract. Its graph transaction owns
-completion; it returns no child jobs to a channel. The old `worker.Pool` and
-`queue.Queue` remain available for their original generic workload/tests, but the
-scan CLI bypasses that path because it cannot atomically commit graph expansion.
-Do not combine those executors against the same database.
+`internal/engine` resumes persisted scans lacking reports. It connects
+`internal/scan` traversal, `internal/risk` analysis and `internal/monitor` scheduling
+and history. The server embeds an engine unless `API_ONLY=true`; independent
+`cmd/worker` processes use the same construction/configuration in `internal/app`.
 
-## Graph correctness
+A free crawl worker claims one due or expired row with `FOR UPDATE SKIP LOCKED`.
+It fetches metadata outside transactions, then commits these changes together:
 
-Nodes are unique per scan and exact version. A dependency job carries its source,
-declared target range and kind until the registry resolves the target. Completion
-then creates the exact incoming edge. Distinct parents preserve diamond edges;
-a previously observed target does not expand again. This terminates cycles while
-preserving multiple versions of the same package. Local roots use ecosystem
-`local` and an empty version, and are excluded from package license counts.
+1. A scan-specific exact package observation, if not already committed.
+2. The incoming exact edge, retaining declared range and dependency kind.
+3. Unique child work, only when this exact node is first expanded.
+4. Parent completion, fenced by its current unexpired ownership token.
 
-Network requests may repeat for shared incoming dependencies or after interruption;
-M1 promises duplicate-safe committed rows, not exactly-once network execution.
-The first successful observation of a version within a scan is retained. Separate
-scans never overwrite historical observations. Registry resolution is an
-approximation of installation, not npm's full peer/optional/lockfile algorithm.
+All writes roll back on failure. Cycles terminate through node deduplication;
+diamonds preserve distinct incoming edges. Exact observations can satisfy later
+incoming jobs within the same scan without another metadata fetch. Concurrent
+first fetches may still repeat; execution is at least once, with duplicate-safe
+committed results, not exactly-once HTTP.
 
-## Recovery and shutdown
+## Leases and shutdown
 
-Only one executor is supported per schema. The session lock is held on a dedicated
-connection for the run; recovery affects only the selected scan. A killed process
-releases its lock, and `--resume` retries interrupted work while retaining all
-committed observations and child work. Work interrupted before transaction commit
-can be retried without leaving partially persisted graph changes.
+Every claim rotates a token and sets a 30-second expiry. Heartbeats renew only
+unexpired, currently owned running work. Expired/null leases are reclaimable;
+startup never resets healthy work. Graph completion, heartbeat, retry and failure
+paths reject a stale token. Final completion/terminal writes check real database
+clock time; no network calls occur inside their transactions.
 
-SIGINT/SIGTERM stops claims, allows current handlers to commit discovered children,
-and cancels their work context after the configured drain deadline. Those children
-stay pending for resume. Registry calls and database calls accept cancellation.
-Leases, stale-owner fencing, automatic scheduling and independent workers belong
-to later milestones; the session lock is not a substitute for those guarantees.
+SIGINT/SIGTERM stops new claims and drains active handlers within the configured
+crawl timeout. Discovered children remain durable. Context cancellation stops
+source calls after the deadline. A killed process stops heartbeating, allowing
+lease redelivery. PostgreSQL integration tests cover slow healthy work, concurrent
+startup, expired claims, stale commits/failures and actual process termination.
 
-## Status and reporting
+The generic `queue.Queue`/`worker.Pool` and original in-memory auditor remain for
+compatibility/reference tests. The generic Postgres claimant/reclaimer excludes
+`scan_package` jobs. Current scans use the transactional executor instead of
+recursive blocking channel sends.
 
-- `queued`: created, execution not started.
-- `running`: pending or running work remains, including delayed retries.
-- `completed`: traversal terminated without exhausted work.
-- `partial`: exhausted work exists, but at least one published package resolved.
-- `failed`: exhausted work exists and no published package resolved.
+## Evidence and reports
 
-A local root alone does not count as a successful package resolution. Empty local
-manifests complete with zero registry work. Traversal coverage is complete,
-incomplete or unknown; security coverage is always `not_evaluated` in M1.
-License allowlist results must not be presented as security assurance.
+After traversal, the risk service evaluates persisted graph observations:
+
+- OSV exact-version queries, pagination, advisory identity and severity evidence.
+- BFS depth/reachability, unique version counts, fan-out, shared nodes and cycles.
+- npm history, deprecation, inactivity and configurable release rules.
+
+Each source has timeouts. Failure or insufficient history produces unknown
+coverage. Dimension scores and the aggregate are gated on required evidence;
+critical advisories sort first regardless of the aggregate. Source observations,
+rule/scoring versions and dataset provenance are retained. Reports/findings commit
+atomically and are immutable per scan. Duplicate analysis may perform repeated
+source reads, but the first committed report wins without duplicate finding rows.
+
+The API derives final status/coverage from the persisted report while graph-only
+CLI status retains traversal meaning. A completed traversal can still be awaiting
+analysis or produce a partial risk report. Poll `analysis`, not only job counts.
+
+## Scheduling and history
+
+Schedulers lock due watch rows with `SKIP LOCKED`, protect package/version
+scheduling with a transaction advisory lock, and create scan/root work plus the
+unique `(watch_id, scheduled_at)` occurrence in one transaction. An unfinished
+same-identity scan prevents scheduled overlap. Missed intervals coalesce into one
+scan, and a disabled watch retains history.
+
+Reports compare against the preceding report for the same root/version. Added,
+removed and changed findings form durable events; incomplete current coverage
+never asserts resolved findings. Missing events are repaired after a crash between
+report and event commits. The dashboard polls watchlists, history, comparison and
+operational metrics. Notifications are dashboard events only.
+
+## Limits
+
+Transitive traversal currently covers npm production dependencies, not npm's full
+installation algorithm or lockfiles. GitHub activity, external notifications,
+public authentication and cloud deployment are not included. Shared graph commit
+locking and PostgreSQL contention limit scaling; the benchmark demonstrates why
+more processes are not automatically faster. Synthetic demo evidence is labeled
+and kept separate from live observations.

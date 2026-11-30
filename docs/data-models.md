@@ -1,38 +1,41 @@
 # Data models
 
-`001_jobs.sql` retains the generic jobs and DLQ schema. `002_scans.sql` adds M1
-scan storage without deleting or rewriting existing rows. Apply migrations in
-filename order; Compose's init directory only runs on a fresh volume.
+Apply additive migrations in filename order with `go run ./cmd/migrate`. Compose's
+init directory runs them only for a fresh database volume. Stop application
+processes before migrating an existing database.
 
-| Table | M1 purpose and invariants |
+| Table | Purpose and invariants |
 |---|---|
-| `scans` | UUID text ID, root name/requested version, local-root flag, resolver configuration, status, coverage, created/started/finished timestamps |
-| `jobs` | Existing job fields plus nullable scan foreign key and deduplication key; unique `(scan_id, dedup_key)` for scan work |
-| `scan_packages` | Immutable per-scan observation: ecosystem, name, exact version, parsed registry metadata JSON and database observation timestamp; primary key `(scan_id, name, version)` |
-| `dependency_edges` | Scan, source/target name and exact version, declared range and kind; both ends reference observed scan nodes; all relationship fields form the unique key |
-| `unresolved_dependencies` | Scan/job, source, requested name/range/kind, terminal error and timestamp; no fabricated target version; unique per scan/job |
-| `dlq` | Existing terminal job snapshot and error, inserted in the same transaction as unresolved scan work |
+| `scans` | Root/requested version, local-root flag, resolver configuration, traversal state/coverage and timestamps |
+| `jobs` | Generic job fields; optional scan foreign key; unique scan/dedup key; renewable ownership token/expiry, latest claim/completion times, last failure and metadata-fetch count |
+| `scan_packages` | Immutable per-scan parsed registry observation with ecosystem, exact name/version, metadata JSON and observation timestamp; primary key `(scan_id,name,version)` |
+| `dependency_edges` | Scan, source/target exact identities, declared range and kind; both endpoints reference observed nodes; unique logical relationship |
+| `unresolved_dependencies` | Scan/job, source, requested name/range/kind, terminal error and observation time; no invented exact target |
+| `dlq` | Terminal job payload/attempt/error snapshot, committed with exhausted scan work |
+| `risk_reports` | Unique scan report JSON, evidence coverage, dimension/direct/exposure scores, collection/completion timestamps, scoring version and dataset provenance |
+| `risk_findings` | Unique `(scan,package,version,dimension,rule_id)` and full JSON evidence including source, severity, rule version, affected path and timestamp |
+| `watchlist` | Pinned identity, interval, next due time and enabled flag; one enabled watch per identity |
+| `schedule_occurrences` | Unique `(watch_id,scheduled_at)` and unique scan reference; atomic with scan creation |
+| `scan_events` | Unique scan/event-kind evidence, including historical risk changes |
 
-Only npm package nodes are supported; local manifest roots use ecosystem `local`
-with version `''`. Ecosystem is therefore implicit for resolved nodes in M1's
-composite identities. Global package catalogs and normalized shared metadata
-observations can be introduced when needed; separate scans already retain
-independent, timestamped metadata.
+Migrations: `001_jobs.sql` generic work; `002_scans.sql` scan graphs;
+`003_risk.sql` reports/findings; `004_monitoring.sql` leases, scheduling, events
+and processing observations. `db.Apply` embeds those same SQL files for the CLI
+migration and benchmark harness; it does not remove existing records.
 
-Scan job type is `scan_package`. The JSON payload preserves `Name`, `Version`
-(the requested range or exact version), `FromName`, `FromVersion` and `Kind`.
-Its serialized relationship is the deduplication key. Source fields are empty for
-a published root, whose job has kind `root`. Manifest root edges preserve
-`production` or `development`; discovered registry dependencies are `production`.
+Local roots use ecosystem `local` and empty version. All resolved package nodes
+are npm, so ecosystem is implicit in current composite identities; supporting
+other ecosystems would require a deliberate migration. Separate scans retain
+independent observations, rather than overwriting a global package catalog.
 
-A successful transaction inserts a target node, its incoming edge, and (only for
-a newly inserted target node) child jobs, then marks the parent completed. Scan
-row locking serializes commits within one scan while HTTP calls remain concurrent.
-Repeated committed delivery is a no-op; uniqueness constraints prevent duplicate
-observations, edges and child work. Failed transactions roll back expansion and
-completion together.
+Scan job payloads preserve `Name`, `Version` (requested exact version/range),
+`FromName`, `FromVersion` and `Kind`; their serialized relationship is the work
+deduplication key. Registry children are production dependencies; manifest root
+edges retain production/development kind.
 
-Pending/running jobs determine whether traversal is active. Exhausted jobs and
-resolved npm observations determine partial/failed status. There are no risk
-findings, scores, watchlists or leases in this migration. Status transitions are
-documented in [architecture](architecture.md).
+The scan row lock serializes graph expansion, while job-row locking and
+`lease_token`/`lease_until` fence ownership. Source reads happen outside transactions.
+An immutable report is the persisted analysis snapshot; normalized findings and
+report commit together. Scheduling occurrence/scan/root-job writes also share a
+transaction. Historical metadata, reports and disabled watch occurrences are not
+deleted by application workflows.

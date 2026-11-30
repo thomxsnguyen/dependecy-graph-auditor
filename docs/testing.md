@@ -1,6 +1,6 @@
 # Testing
 
-Requires the Go version in `go.mod` (1.26.6+) and PostgreSQL for tagged tests.
+Requires Go 1.26.6+, Node 26+ and PostgreSQL for tagged tests.
 
 ```sh
 go test ./...
@@ -9,47 +9,48 @@ go vet ./...
 docker compose up -d postgres
 export DATABASE_URL='postgres://postgres:postgres@localhost:5432/jobqueue?sslmode=disable'
 go test -race -tags=integration ./...
+npm --prefix web ci
+npm --prefix web run build
+npm --prefix web test
+npm --prefix web audit
 ```
 
-Without the `integration` tag, PostgreSQL tests are excluded. A successful
-`go test ./...` alone does not verify persistence or recovery. Tagged tests fail
-if PostgreSQL is unavailable; they do not silently skip database verification.
-Each database test creates an isolated schema and drops it afterward. The test
-role therefore needs schema creation privileges; use a local development database.
-No tests require live npm or advisory data.
+Without `integration`, PostgreSQL tests are excluded. Tagged tests fail if the
+server is unavailable; they create/drop isolated schemas and apply migrations.
+The test role requires schema creation privileges. Tests use synthetic/recorded
+registry and advisory responses, not live service state.
 
-## M1 regression coverage
+## Regression coverage
 
-`internal/scan/repository_integration_test.go` applies all migrations and covers:
+| Area | Verification |
+|---|---|
+| Persistent graph | Exact/range mapping, local roots, cycles, diamonds, multiple versions, historical scan isolation |
+| Atomic completion | Injected child insert failure rolls back observation/children/completion; duplicate commit does not expand twice |
+| Bounded work | 130 manifest roots/260 edges exceed legacy channel capacity without blocked producer/consumer recursion |
+| Ownership/recovery | Healthy concurrent startup, renewable slow work, expired claims, stale heartbeat/commit/failure rejection, killed child process retaining committed root |
+| Retry/coverage | Future retry survives restart; exhaustion commits unresolved/DLQ; failures remain partial/unknown |
+| Source adapters | OSV positive/negative pages, duplicate/withdrawn advisories, malformed data, rate limits; npm range/exact resolution, malformed data and timeout |
+| Risk rules | Cycle-safe metrics/paths, timestamped synthetic cadence/dependency/deprecation findings, inactivity, missing data and score suppression |
+| Persistence/API | Immutable report reload, four endpoint contracts, invalid/oversized/pending/partial/unknown requests, graph bounds |
+| Monitoring | Concurrent schedulers yield one occurrence; no unfinished overlap; failed occurrence insert creates no orphan scan; history/change idempotency and metrics |
+| Full synthetic pipeline | 81-version/192-edge scan produces labeled report; revision adds one finding and changes severity while preserving history |
+| Frontend | Submit/poll persisted results, inspect evidence/path, add monitoring, and display server validation errors |
 
-- Pinned exact nodes/edges, declared ranges, cycles, diamonds, multiple versions,
-  historical observations and isolation between scans.
-- Local root connections and 130 initial dependencies/260 edges, beyond the
-  legacy channel capacity; child scheduling cannot block a channel consumer.
-- An injected database failure during child insertion, after the observation
-  write: no observation or completed parent survives rollback; restart succeeds.
-- Duplicate completion without duplicated graph rows or child expansion.
-- Exhaustion, durable DLQ/unresolved records, and partial versus failed coverage.
-- Concurrent startup rejection before reclaiming healthy work.
-- A subprocess killed while processing a child, then resumed with the already
-  committed root preserved and its child completed.
-- Graceful stop preserving the next frontier and future retries surviving resume.
+The existing generic queue/pool, backoff, DLQ, semver, policy, reporting, manifest
+and signal-handling suites remain. Their process helpers test legacy job behavior;
+new scan/engine tests establish the current transactional path.
 
-`internal/scan/runner_test.go` verifies malformed or mismatched registry identities
-and invalid root submissions fail before database writes.
-`internal/auditor/registry_test.go` uses `httptest` for range resolution, pinned
-versions, malformed JSON, source timeout, HTTP failures and rate-limit evidence.
-CLI tests cover argument modes and a persistent empty-manifest scan/resume.
-Manifest tests verify production/development dependency kinds are retained.
+## Executed verification
 
-The existing queue, worker, backoff, DLQ, semver, policy, report and manifest tests
-remain. Legacy tagged tests exercise the original generic queue's process recovery
-and signal draining, rather than the new scan transaction path.
+During implementation, the race-enabled tagged Go suite and vet passed against
+local PostgreSQL. TypeScript/Vite production build and Vitest interactions passed;
+`npm audit` reported zero known vulnerabilities after updating affected dev tools.
+An actual local fixture-mode server was exercised over HTTP through submission,
+report/graph, comparison, watch creation/removal, history, metrics and a restart
+with changed fixture evidence. Its temporary schema was removed afterward.
 
-## Verification limits
-
-M1 tests establish the documented single-executor mode with local PostgreSQL and
-recorded/synthetic registry data. They do not establish multi-process lease safety,
-full npm installation parity, live-registry performance or security accuracy.
-Lease expiry/stale-owner tests, advisory matching, risk evaluation, API contracts,
-frontend flows and benchmarks belong to their later milestones.
+The available browser connection returned no browser instances. Consequently no
+visual browser QA or video recording is claimed; frontend build, DOM interactions
+and HTTP integration were verified. The synthetic benchmark separately launches
+real worker processes and records controlled recovery; it is not a live-registry
+load test. See [benchmarks](benchmarks.md) for raw measurements and limitations.

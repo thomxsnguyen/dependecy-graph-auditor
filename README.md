@@ -128,3 +128,24 @@ or synthetic responses rather than live registry data. See [testing](docs/testin
 
 Optional GitHub activity ingestion, ML scoring, multiple ecosystems, external
 notifications and elaborate cloud infrastructure are not implemented.
+
+## Repository audit and job operations service
+
+The merged job-service workflow also supports repository dependency audits and
+update reports for npm, Python and Go. Its operations dashboard is available at
+`/operations`; package risk analysis remains at `/`. The shared server exposes
+job operations under `/api/` as well as the risk scan routes.
+
+```sh
+docker compose up --build
+```
+
+Compose starts PostgreSQL, ordered migrations, the combined API, two worker
+processes and the dashboard at http://localhost:3000. Both workers process risk
+scans and generic job-service work, with separate claim/recovery rules. For local
+development, `go run ./cmd/server` serves both APIs; `go run ./cmd/api` remains
+available as the standalone job-only API. Run `go run ./cmd/worker` in another
+terminal to process operations jobs; the server's embedded processor handles risk scans.
+
+See [job-service architecture](docs/mvp/architecture.md),
+[reliability](docs/mvp/reliability.md), and [demo](docs/mvp/demo.md).

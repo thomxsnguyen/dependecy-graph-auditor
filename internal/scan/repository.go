@@ -80,7 +80,8 @@ func insertWork(ctx context.Context, tx pgx.Tx, scanID string, p Payload) error 
 	if err != nil {
 		return err
 	}
-	_, err = tx.Exec(ctx, `INSERT INTO jobs(id,type,payload,scan_id,dedup_key,max_attempts) VALUES($1,$2,$3::jsonb,$4,$5,$6) ON CONFLICT DO NOTHING`, job.NewJobID(), jobType, string(data), scanID, string(data), job.DefaultMaxAttempts)
+	id := job.NewJobID()
+	_, err = tx.Exec(ctx, `INSERT INTO jobs(id,type,payload,scan_id,dedup_key,max_attempts,root_job_id,internal) VALUES($1,$2,$3::jsonb,$4,$5,$6,$1,true) ON CONFLICT DO NOTHING`, id, jobType, string(data), scanID, string(data), job.DefaultMaxAttempts)
 	return err
 }
 

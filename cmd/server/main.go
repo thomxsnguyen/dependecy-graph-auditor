@@ -13,6 +13,8 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/thomxsnguyen/mini-distributed-job-api/internal/api"
 	"github.com/thomxsnguyen/mini-distributed-job-api/internal/app"
+	"github.com/thomxsnguyen/mini-distributed-job-api/internal/httpapi"
+	storepg "github.com/thomxsnguyen/mini-distributed-job-api/internal/store/postgres"
 )
 
 func main() {
@@ -46,10 +48,15 @@ func run() error {
 		}
 	}()
 	mux := http.NewServeMux()
+	jobAPI := httpapi.NewJobAPI(storepg.New(db), db.Ping).Routes()
+	mux.Handle("/api/", jobAPI)
+	mux.Handle("/health", jobAPI)
+	mux.Handle("/ready", jobAPI)
 	handler := handlers.Handler()
 	for _, path := range []string{"/scans", "/scans/", "/watchlist", "/watchlist/", "/history", "/compare", "/metrics"} {
 		mux.Handle(path, handler)
 	}
+	mux.HandleFunc("GET /operations", func(w http.ResponseWriter, r *http.Request) { http.ServeFile(w, r, "web/dist/index.html") })
 	mux.Handle("/", http.FileServer(http.Dir("web/dist")))
 	addr := os.Getenv("LISTEN_ADDR")
 	if addr == "" {

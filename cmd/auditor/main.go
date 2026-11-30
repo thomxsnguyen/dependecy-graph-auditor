@@ -76,12 +76,12 @@ func runCLI(args []string) error {
 	var request scan.Request
 	if options.resume == "" {
 		if options.path != "" {
-			deps, err := depfile.ParsePackageJSON(options.path, true)
+			manifest, err := depfile.ParsePackageJSONFile(options.path, true)
 			if err != nil {
 				return err
 			}
 			request = scan.Request{Name: rootNameFromFile(options.path), Local: true}
-			for _, d := range deps {
+			for _, d := range manifest.Dependencies {
 				request.Dependencies = append(request.Dependencies, scan.Dependency{Name: d.Name, Range: d.VersionRange, Kind: d.Kind})
 			}
 		} else {

@@ -107,7 +107,8 @@ export default function App() {
         <a className="nav" href="#monitoring">
           ◷ Monitoring & history
         </a>
-        <div className="aside-note">
+        <a className="nav" href="/operations">Job operations ↗</a>
+ <div className="aside-note">
           <span className="dot" /> npm ecosystem
           <br />
           <small>Evidence, before assumptions.</small>

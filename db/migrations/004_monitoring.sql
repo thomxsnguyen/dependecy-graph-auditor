@@ -1,7 +1,7 @@
 -- M6: fenced work leases, recurring scan occurrences and change events.
 ALTER TABLE jobs ADD COLUMN IF NOT EXISTS lease_token TEXT;
 ALTER TABLE jobs ADD COLUMN IF NOT EXISTS lease_until TIMESTAMPTZ;
-CREATE INDEX IF NOT EXISTS idx_jobs_expired_leases ON jobs(lease_until) WHERE status='running' AND scan_id IS NOT NULL;
+CREATE INDEX IF NOT EXISTS idx_scan_jobs_expired_leases ON jobs(lease_until) WHERE status='running' AND scan_id IS NOT NULL;
 CREATE TABLE IF NOT EXISTS watchlist (
  id TEXT PRIMARY KEY,
  package_name TEXT NOT NULL,

@@ -145,6 +145,12 @@ func (s Signals) Evaluate(ctx context.Context, node scan.Node, now time.Time) (E
 	if idle >= rules.InactiveDays {
 		add("maintenance", "release-inactivity", "moderate", "No package release was observed within the configured window. Inactivity alone does not establish abandonment.", map[string]any{"days": idle, "threshold_days": rules.InactiveDays, "latest_publication": releases[len(releases)-1].At})
 	}
+	if selected < rules.BaselineIntervals+1 {
+		result.Coverage["release_anomalies"] = Coverage{Expected: 1, Observed: 0, State: "unknown", Errors: []string{"insufficient preceding publication intervals for cadence baseline"}}
+	}
+	if len(releases) != len(history.Versions) {
+		result.Coverage["release_anomalies"] = Coverage{Expected: 1, Observed: 0, State: "unknown", Errors: []string{"some publication timestamps are missing, invalid or in the future"}}
+	}
 	if selected > 0 {
 		prior := history.Versions[releases[selected-1].Version]
 		added, removed := []string{}, []string{}

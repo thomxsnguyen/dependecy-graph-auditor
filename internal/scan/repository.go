@@ -198,7 +198,7 @@ func (r *Repository) fail(ctx context.Context, scanID string, j job.Job, p Paylo
 		return ErrLeaseLost
 	}
 	// An already committed or rescheduled delivery cannot create a second
-	// terminal record. M1 has a single executor; leases remain a later concern.
+	// terminal record. The ownership token also fences replacement deliveries.
 	if state != "running" {
 		return nil
 	}

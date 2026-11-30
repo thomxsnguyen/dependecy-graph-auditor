@@ -37,17 +37,20 @@ type Complexity struct {
 	Cyclic             bool `json:"cyclic"`
 }
 type Report struct {
-	ScanID         string              `json:"scan_id"`
-	Status         string              `json:"status"`
-	ObservedAt     time.Time           `json:"observed_at"`
-	ScoringVersion string              `json:"scoring_version"`
-	Findings       []Finding           `json:"findings"`
-	Coverage       map[string]Coverage `json:"coverage"`
-	Complexity     Complexity          `json:"complexity"`
-	DirectScores   map[string]float64  `json:"direct_scores"`
-	ExposureScores map[string]float64  `json:"exposure_scores"`
-	Aggregate      *float64            `json:"aggregate"`
-	Category       string              `json:"category,omitempty"`
+	FinishedAt            time.Time           `json:"finished_at"`
+	DirectDependencyCount int                 `json:"direct_dependency_count"`
+	Dataset               string              `json:"dataset"`
+	ScanID                string              `json:"scan_id"`
+	Status                string              `json:"status"`
+	ObservedAt            time.Time           `json:"observed_at"`
+	ScoringVersion        string              `json:"scoring_version"`
+	Findings              []Finding           `json:"findings"`
+	Coverage              map[string]Coverage `json:"coverage"`
+	Complexity            Complexity          `json:"complexity"`
+	DirectScores          map[string]float64  `json:"direct_scores"`
+	ExposureScores        map[string]float64  `json:"exposure_scores"`
+	Aggregate             *float64            `json:"aggregate"`
+	Category              string              `json:"category,omitempty"`
 	// Sources retain raw observations even when no rule produces a finding.
 	Sources map[string]json.RawMessage `json:"sources"`
 }

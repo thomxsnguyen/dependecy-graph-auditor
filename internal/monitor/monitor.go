@@ -249,7 +249,7 @@ func (s *Service) Metrics(ctx context.Context) (Metrics, error) {
 	if err != nil {
 		return m, err
 	}
-	err = s.DB.QueryRow(ctx, `SELECT count(*),COALESCE(avg(extract(epoch from (r.observed_at-s.created_at))),0),COALESCE(sum((SELECT COALESCE(sum(jsonb_array_length(value->'errors')),0) FROM jsonb_each(r.report->'coverage'))),0) FROM risk_reports r JOIN scans s ON s.id=r.scan_id`).Scan(&m.Reports, &m.MeanScanSeconds, &m.SourceErrors)
+	err = s.DB.QueryRow(ctx, `SELECT count(*),COALESCE(avg(extract(epoch from (COALESCE((r.report->>'finished_at')::timestamptz,r.observed_at)-s.created_at))),0),COALESCE(sum((SELECT COALESCE(sum(jsonb_array_length(value->'errors')),0) FROM jsonb_each(r.report->'coverage'))),0) FROM risk_reports r JOIN scans s ON s.id=r.scan_id`).Scan(&m.Reports, &m.MeanScanSeconds, &m.SourceErrors)
 	if err != nil {
 		return m, err
 	}

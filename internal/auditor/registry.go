@@ -40,6 +40,7 @@ func registryHTTPError(resp *http.Response) *RegistryHTTPError {
 // (e.g. "^4.18.0") — range resolution for children happens lazily when each
 // child job is processed.
 type PackageMetadata struct {
+	Dataset      string `json:",omitempty"`
 	Name         string
 	Version      string
 	License      string

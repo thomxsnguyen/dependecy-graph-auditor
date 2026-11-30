@@ -12,11 +12,7 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/thomxsnguyen/mini-distributed-job-api/internal/api"
-	"github.com/thomxsnguyen/mini-distributed-job-api/internal/auditor"
-	"github.com/thomxsnguyen/mini-distributed-job-api/internal/engine"
-	"github.com/thomxsnguyen/mini-distributed-job-api/internal/monitor"
-	"github.com/thomxsnguyen/mini-distributed-job-api/internal/risk"
-	"github.com/thomxsnguyen/mini-distributed-job-api/internal/scan"
+	"github.com/thomxsnguyen/mini-distributed-job-api/internal/app"
 )
 
 func main() {
@@ -37,15 +33,20 @@ func run() error {
 	if err = db.Ping(ctx); err != nil {
 		return err
 	}
-	repo := scan.NewRepository(db)
-	rs := &risk.Service{DB: db, Repo: repo, Advisories: risk.NewOSV(), Signals: risk.Signals{Source: risk.NewNPMHistory(), Rules: risk.DefaultThresholds()}}
-	mon := &monitor.Service{DB: db, Repo: repo, Risk: rs}
-	app := &api.API{Repo: repo, Risk: rs, Monitor: mon}
-	e := &engine.Engine{DB: db, Repo: repo, Risk: rs, Registry: auditor.NewNpmClient(), Monitor: mon}
+	e, err := app.New(db)
+	if err != nil {
+		return err
+	}
+	handlers := &api.API{Repo: e.Repo, Risk: e.Risk, Monitor: e.Monitor}
 	workerDone := make(chan struct{})
-	go func() { defer close(workerDone); e.Run(ctx) }()
+	go func() {
+		defer close(workerDone)
+		if os.Getenv("API_ONLY") != "true" {
+			e.Run(ctx)
+		}
+	}()
 	mux := http.NewServeMux()
-	handler := app.Handler()
+	handler := handlers.Handler()
 	for _, path := range []string{"/scans", "/scans/", "/watchlist", "/watchlist/", "/history", "/compare", "/metrics"} {
 		mux.Handle(path, handler)
 	}

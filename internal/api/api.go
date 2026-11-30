@@ -105,6 +105,9 @@ func (a *API) status(w http.ResponseWriter, r *http.Request) {
 	stage := "pending"
 	if report, err := a.Risk.Load(r.Context(), s.ID); err == nil {
 		s.State = report.Status
+		if !report.FinishedAt.IsZero() {
+			s.FinishedAt = &report.FinishedAt
+		}
 		data, _ := json.Marshal(report.Coverage)
 		s.Coverage = data
 		stage = "completed"

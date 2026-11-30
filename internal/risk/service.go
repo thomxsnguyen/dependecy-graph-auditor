@@ -18,6 +18,7 @@ type Service struct {
 	Repo       *scan.Repository
 	Advisories AdvisorySource
 	Signals    Evaluator
+	Dataset    string
 }
 
 func (s *Service) Load(ctx context.Context, id string) (Report, error) {
@@ -51,13 +52,29 @@ func (s *Service) Analyze(ctx context.Context, id string) (Report, error) {
 	r := Report{ScanID: id, Status: status.State, ObservedAt: now, ScoringVersion: RuleVersion, Findings: []Finding{}, Coverage: map[string]Coverage{}, Sources: map[string]json.RawMessage{}, DirectScores: map[string]float64{}, ExposureScores: map[string]float64{}}
 	m, paths := GraphMetrics(g, status)
 	r.Complexity = m
+	r.Dataset = "live-observations"
+	if s.Dataset != "" {
+		r.Dataset = s.Dataset
+	}
+	for _, n := range g.Nodes {
+		if n.Metadata.Dataset != "" {
+			r.Dataset = n.Metadata.Dataset
+		}
+	}
+
 	cov := Coverage{State: "complete", Errors: []string{}}
 	for _, n := range g.Nodes {
 		if n.Ecosystem != "npm" {
 			continue
 		}
 		cov.Expected++
-		advisories, err := s.Advisories.Query(ctx, n.Name, n.Version)
+		var advisories []Advisory
+		var err error
+		if s.Advisories == nil {
+			err = errors.New("advisory source not configured")
+		} else {
+			advisories, err = s.Advisories.Query(ctx, n.Name, n.Version)
+		}
 		if err != nil {
 			cov.Errors = append(cov.Errors, key(n.Name, n.Version)+": "+err.Error())
 			continue
@@ -115,6 +132,7 @@ func (s *Service) Analyze(ctx context.Context, id string) (Report, error) {
 				c.Observed++
 			} else {
 				c.Errors = append(c.Errors, key(n.Name, n.Version)+": incomplete history")
+				c.Errors = append(c.Errors, evaluation.Coverage[dim].Errors...)
 			}
 			r.Coverage[dim] = c
 		}
@@ -139,7 +157,19 @@ func (s *Service) Analyze(ctx context.Context, id string) (Report, error) {
 		}
 		r.Coverage[dim] = c
 	}
+	rootKey := key(status.RootName, status.RequestedVersion)
+	if status.LocalRoot {
+		rootKey = key(status.RootName, "")
+	}
+	children := map[string]bool{}
+	for _, edge := range g.Edges {
+		if key(edge.FromName, edge.FromVersion) == rootKey {
+			children[key(edge.ToName, edge.ToVersion)] = true
+		}
+	}
+	r.DirectDependencyCount = len(children)
 	ProvisionalScores(&r)
+	r.FinishedAt = time.Now().UTC()
 	if err = s.save(ctx, r); err != nil {
 		return Report{}, err
 	}

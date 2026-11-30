@@ -8,6 +8,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"log/slog"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	ms "github.com/Masterminds/semver/v3"
@@ -16,7 +17,13 @@ import (
 	"github.com/thomxsnguyen/mini-distributed-job-api/internal/worker"
 )
 
+// RunStats records measured transaction time for the benchmark harness.
+type RunStats struct {
+	CommitNanoseconds atomic.Int64
+	CommitCount       atomic.Int64
+}
 type RunOptions struct {
+	Stats           *RunStats
 	Workers         int
 	PollInterval    time.Duration
 	ShutdownTimeout time.Duration
@@ -74,7 +81,7 @@ func (r *Repository) Run(ctx context.Context, id string, registry auditor.Regist
 		case <-drainDone:
 		}
 	}()
-	handler := &crawlHandler{repo: r, scanID: id, registry: registry}
+	handler := &crawlHandler{repo: r, scanID: id, registry: registry, stats: opts.Stats}
 	var wg sync.WaitGroup
 	errCh := make(chan error, opts.Workers)
 	for i := 0; i < opts.Workers; i++ {
@@ -158,6 +165,7 @@ type crawlHandler struct {
 	repo     *Repository
 	scanID   string
 	registry auditor.RegistryClient
+	stats    *RunStats
 }
 
 var _ job.Handler = (*crawlHandler)(nil)
@@ -201,7 +209,13 @@ func (h *crawlHandler) Handle(ctx context.Context, j job.Job) ([]job.Job, error)
 	if _, err := ms.StrictNewVersion(p.Version); err == nil && meta.Version != p.Version {
 		return nil, errors.New("registry returned a different version for an exact request")
 	}
-	return nil, h.repo.commit(ctx, h.scanID, j, p, meta)
+	started := time.Now()
+	err = h.repo.commit(ctx, h.scanID, j, p, meta)
+	if err == nil && h.stats != nil {
+		h.stats.CommitCount.Add(1)
+		h.stats.CommitNanoseconds.Add(time.Since(started).Nanoseconds())
+	}
+	return nil, err
 }
 
 func (r *Repository) handleLeased(ctx context.Context, h job.Handler, j job.Job, ttl time.Duration) ([]job.Job, error) {

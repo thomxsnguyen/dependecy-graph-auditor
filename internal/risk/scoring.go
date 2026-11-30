@@ -21,7 +21,8 @@ func ProvisionalScores(r *Report) {
 		}
 	}
 	r.ExposureScores["complexity"] = math.Min(100, float64(r.Complexity.UniquePackages)/5+float64(r.Complexity.Depth)*3+float64(r.Complexity.MaxFanOut))
-	complete := true
+	r.DirectScores["complexity"] = math.Min(100, float64(r.DirectDependencyCount))
+	complete := r.Status == "completed"
 	for _, d := range []string{"vulnerabilities", "maintenance", "release_anomalies", "complexity"} {
 		if r.Coverage[d].State != "complete" {
 			complete = false

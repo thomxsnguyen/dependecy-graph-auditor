@@ -1,126 +1,38 @@
-# Data Models
+# Data models
 
-Two domains: the **job queue** (generic, reusable) and the **dependency auditor** (reference workload). Only the models directly required by the project context are included.
+`001_jobs.sql` retains the generic jobs and DLQ schema. `002_scans.sql` adds M1
+scan storage without deleting or rewriting existing rows. Apply migrations in
+filename order; Compose's init directory only runs on a fresh volume.
 
----
+| Table | M1 purpose and invariants |
+|---|---|
+| `scans` | UUID text ID, root name/requested version, local-root flag, resolver configuration, status, coverage, created/started/finished timestamps |
+| `jobs` | Existing job fields plus nullable scan foreign key and deduplication key; unique `(scan_id, dedup_key)` for scan work |
+| `scan_packages` | Immutable per-scan observation: ecosystem, name, exact version, parsed registry metadata JSON and database observation timestamp; primary key `(scan_id, name, version)` |
+| `dependency_edges` | Scan, source/target name and exact version, declared range and kind; both ends reference observed scan nodes; all relationship fields form the unique key |
+| `unresolved_dependencies` | Scan/job, source, requested name/range/kind, terminal error and timestamp; no fabricated target version; unique per scan/job |
+| `dlq` | Existing terminal job snapshot and error, inserted in the same transaction as unresolved scan work |
 
-## Job Queue
+Only npm package nodes are supported; local manifest roots use ecosystem `local`
+with version `''`. Ecosystem is therefore implicit for resolved nodes in M1's
+composite identities. Global package catalogs and normalized shared metadata
+observations can be introduced when needed; separate scans already retain
+independent, timestamped metadata.
 
-### Job
+Scan job type is `scan_package`. The JSON payload preserves `Name`, `Version`
+(the requested range or exact version), `FromName`, `FromVersion` and `Kind`.
+Its serialized relationship is the deduplication key. Source fields are empty for
+a published root, whose job has kind `root`. Manifest root edges preserve
+`production` or `development`; discovered registry dependencies are `production`.
 
-The central entity. Represents a unit of work submitted to the queue.
+A successful transaction inserts a target node, its incoming edge, and (only for
+a newly inserted target node) child jobs, then marks the parent completed. Scan
+row locking serializes commits within one scan while HTTP calls remain concurrent.
+Repeated committed delivery is a no-op; uniqueness constraints prevent duplicate
+observations, edges and child work. Failed transactions roll back expansion and
+completion together.
 
-| Field | Type | Description |
-|---|---|---|
-| `ID` | `uuid` | Unique job identifier |
-| `Type` | `string` | Job kind (e.g., `"audit_package"`) |
-| `Payload` | `jsonb` | Arbitrary input data for the job handler |
-| `Status` | `enum` | Current state (see state machine below) |
-| `Attempts` | `int` | Number of times this job has been tried |
-| `MaxRetries` | `int` | Retry cap — exceeded moves job to DLQ |
-| `Error` | `string` | Most recent failure reason |
-| `CreatedAt` | `timestamp` | When the job was submitted |
-| `UpdatedAt` | `timestamp` | Last state transition |
-| `ScheduledAt` | `timestamp` | Earliest time the job can run next (supports backoff delays) |
-
-**Status values:**
-
-```
-Pending → Running → Completed
-                  → Failed (transient, will retry)
-                  → DeadLettered (retries exhausted)
-```
-
-**State transitions:**
-
-```mermaid
-stateDiagram-v2
-    [*] --> Pending : submitted
-    Pending --> Running : worker picks up
-    Running --> Completed : success + ack
-    Running --> Pending : failure (retries remaining, ScheduledAt set to backoff time)
-    Running --> DeadLettered : failure (attempts >= MaxRetries)
-    Running --> Pending : worker crash (no ack, reclaimed on restart)
-```
-
----
-
-## Dependency Auditor
-
-### Package
-
-A node in the dependency graph. Created when a worker successfully resolves and audits a package.
-
-| Field | Type | Description |
-|---|---|---|
-| `Name` | `string` | Package name (e.g., `"express"`) |
-| `Version` | `string` | Resolved version (e.g., `"4.18.2"`) |
-| `License` | `string` | Detected license (e.g., `"MIT"`, `"GPL-3.0"`) |
-| `Verdict` | `enum` | Audit result: `Pass`, `PolicyViolation`, `Unresolvable` |
-| `ViolationReason` | `string` | Why it failed policy (empty if `Pass`) |
-| `AuditedAt` | `timestamp` | When the audit completed |
-
-**Primary key:** `(Name, Version)` — a package is uniquely identified by its name and version together.
-
-### DependencyEdge
-
-An edge in the dependency graph. Records that one package depends on another.
-
-| Field | Type | Description |
-|---|---|---|
-| `ParentName` | `string` | The package that has the dependency |
-| `ParentVersion` | `string` | Its version |
-| `ChildName` | `string` | The dependency it requires |
-| `ChildVersion` | `string` | The required version |
-
-**Primary key:** `(ParentName, ParentVersion, ChildName, ChildVersion)`
-
-### Deduplication
-
-Deduplication is handled by checking the `Package` table before enqueuing. If `(Name, Version)` already exists, the package has been seen and no new job is created. This is what prevents diamonds from producing duplicate work and cycles from running forever.
-
----
-
-## How They Connect
-
-```mermaid
-erDiagram
-    Job ||--o| Package : "produces"
-    Package ||--o{ DependencyEdge : "parent"
-    Package ||--o{ DependencyEdge : "child"
-
-    Job {
-        uuid ID PK
-        string Type
-        jsonb Payload
-        enum Status
-        int Attempts
-        int MaxRetries
-        string Error
-        timestamp CreatedAt
-        timestamp UpdatedAt
-        timestamp ScheduledAt
-    }
-
-    Package {
-        string Name PK
-        string Version PK
-        string License
-        enum Verdict
-        string ViolationReason
-        timestamp AuditedAt
-    }
-
-    DependencyEdge {
-        string ParentName PK
-        string ParentVersion PK
-        string ChildName PK
-        string ChildVersion PK
-    }
-```
-
-A Job's `Payload` contains `{"name": "express", "version": "4.18.2"}`. When a worker processes it, it:
-
-1. Creates a `Package` row with the audit verdict.
-2. Creates `DependencyEdge` rows for each discovered dependency.
-3. Checks `Package` for each dependency — if not seen, enqueues a new `Job`.
+Pending/running jobs determine whether traversal is active. Exhausted jobs and
+resolved npm observations determine partial/failed status. There are no risk
+findings, scores, watchlists or leases in this migration. Status transitions are
+documented in [architecture](architecture.md).

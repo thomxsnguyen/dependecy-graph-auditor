@@ -1,178 +1,55 @@
-# Testing Guide
+# Testing
 
-## Philosophy
+Requires the Go version in `go.mod` (1.26.6+) and PostgreSQL for tagged tests.
 
-Tests are written **as each component is completed**, not deferred to the end.
-Every package that contains logic ships a `_test.go` file alongside it.
-Deduplication, concurrency safety, and the self-feeding expansion mechanic are
-explicitly verified — these are the properties that distinguish a working system
-from one that merely compiles.
-
----
-
-## How to Run Tests
-
-```bash
-# Run all tests (includes race detector)
+```sh
+go test ./...
 go test -race ./...
-
-# Run a specific package
-go test -race ./internal/queue/...
-
-# Verbose output (see each test name)
-go test -race -v ./internal/...
-
-# Run a single named test
-go test -run TestHandleHappyPath ./internal/auditor/
-
-# Show coverage report in browser
-go test -coverprofile=coverage.out ./internal/...
-go tool cover -html=coverage.out
+go vet ./...
+docker compose up -d postgres
+export DATABASE_URL='postgres://postgres:postgres@localhost:5432/jobqueue?sslmode=disable'
+go test -race -tags=integration ./...
 ```
 
-> Always use `-race`. Concurrency bugs are silent without it.
+Without the `integration` tag, PostgreSQL tests are excluded. A successful
+`go test ./...` alone does not verify persistence or recovery. Tagged tests fail
+if PostgreSQL is unavailable; they do not silently skip database verification.
+Each database test creates an isolated schema and drops it afterward. The test
+role therefore needs schema creation privileges; use a local development database.
+No tests require live npm or advisory data.
 
----
+## M1 regression coverage
 
-## Test Structure
+`internal/scan/repository_integration_test.go` applies all migrations and covers:
 
-Tests live **co-located** with the package they exercise — one `_test.go` file
-per package. The `package foo_test` (external/black-box) form is preferred; it
-enforces that tests only rely on exported API surface.
+- Pinned exact nodes/edges, declared ranges, cycles, diamonds, multiple versions,
+  historical observations and isolation between scans.
+- Local root connections and 130 initial dependencies/260 edges, beyond the
+  legacy channel capacity; child scheduling cannot block a channel consumer.
+- An injected database failure during child insertion, after the observation
+  write: no observation or completed parent survives rollback; restart succeeds.
+- Duplicate completion without duplicated graph rows or child expansion.
+- Exhaustion, durable DLQ/unresolved records, and partial versus failed coverage.
+- Concurrent startup rejection before reclaiming healthy work.
+- A subprocess killed while processing a child, then resumed with the already
+  committed root preserved and its child completed.
+- Graceful stop preserving the next frontier and future retries surviving resume.
 
-```
-internal/
-├── auditor/
-│   ├── handler.go
-│   ├── handler_test.go      ← AuditHandler + inline mock registry
-│   ├── policy.go
-│   ├── policy_test.go       ← LicensePolicy verdict table
-│   ├── registry.go
-│   ├── report.go
-│   ├── store.go
-│   └── store_test.go        ← PackageStore + EdgeStore + concurrency
-├── queue/
-│   ├── queue.go
-│   └── queue_test.go        ← Submit/Dequeue contract + Close behaviour
-├── semver/
-│   ├── semver.go
-│   └── semver_test.go       ← ParseRange + Resolve for all operators
-└── worker/
-    ├── pool.go
-    └── pool_test.go          ← Job processing + Done signal + self-feeding
-```
+`internal/scan/runner_test.go` verifies malformed or mismatched registry identities
+and invalid root submissions fail before database writes.
+`internal/auditor/registry_test.go` uses `httptest` for range resolution, pinned
+versions, malformed JSON, source timeout, HTTP failures and rate-limit evidence.
+CLI tests cover argument modes and a persistent empty-manifest scan/resume.
+Manifest tests verify production/development dependency kinds are retained.
 
-Shared test doubles that span packages live inline in the test file that uses
-them. There is currently no `internal/testutil` package — duplication has been
-minimal enough to keep things self-contained.
+The existing queue, worker, backoff, DLQ, semver, policy, report and manifest tests
+remain. Legacy tagged tests exercise the original generic queue's process recovery
+and signal draining, rather than the new scan transaction path.
 
----
+## Verification limits
 
-## Package Coverage
-
-### `internal/queue`
-
-| Test | What it verifies |
-|:---|:---|
-| `TestSubmitDequeue` | A submitted job comes back from Dequeue with the same ID |
-| `TestDequeueOrderFIFO` | Jobs are delivered in submission order |
-| `TestCloseUnblocksDequeue` | `Close()` unblocks a goroutine waiting on `Dequeue()` |
-| `TestCloseAndDrainReturnsAllJobs` | Jobs submitted before `Close` are all delivered; the channel then returns `ok=false` |
-
----
-
-### `internal/semver`
-
-| Test | What it verifies |
-|:---|:---|
-| `TestParseRangeValid` | All supported operator forms parse without error |
-| `TestParseRangeInvalid` | Garbage input returns a non-nil error |
-| `TestResolveCaretPicksHighest` | `^4.18.0` resolves to the highest `4.x.x` in available |
-| `TestResolveTildePicksHighest` | `~1.2.3` resolves to the highest `1.2.x` in available |
-| `TestResolveExactVersion` | An exact version string resolves to itself |
-| `TestResolveExplicitRange` | `>=1.0.0 <2.0.0` resolves to the highest within that band |
-| `TestResolveNoMatchErrors` | Returns an error when no version satisfies the constraint |
-| `TestResolveMalformedVersionsSkipped` | Unparseable entries in available are silently skipped |
-
----
-
-### `internal/auditor` — Store
-
-| Test | What it verifies |
-|:---|:---|
-| `TestPackageStoreAddNewReturnsTrue` | First `Add` of a package returns `true` |
-| `TestPackageStoreAddDuplicateReturnsFalse` | Second `Add` of the same package returns `false` |
-| `TestPackageStoreExistsAfterAdd` | `Exists` is `false` before `Add`, `true` after |
-| `TestPackageStoreExistsDifferentVersionFalse` | `Exists` distinguishes by version |
-| `TestPackageStoreAllReturnsSnapshot` | `All` returns every added package |
-| `TestPackageStoreConcurrentSafe` | 20 concurrent goroutines — no races, exactly 1 package stored |
-| `TestEdgeStoreAddAndAll` | `Add` then `All` returns every edge |
-| `TestEdgeStoreAllReturnsIndependentSnapshot` | Mutating the slice from `All` does not corrupt internal state |
-| `TestEdgeStoreConcurrentSafe` | 20 concurrent `Add` calls — no races, all edges recorded |
-
----
-
-### `internal/auditor` — Policy
-
-| Test | What it verifies |
-|:---|:---|
-| `TestLicensePolicyAllowedLicenses` | `MIT`, `Apache-2.0`, `ISC`, `BSD-2-Clause`, `BSD-3-Clause` all return `pass` |
-| `TestLicensePolicyDisallowedLicenses` | `GPL-*`, `AGPL-*`, `WTFPL`, `CC-BY-SA-*` all return `policy_violation` |
-| `TestLicensePolicyEmptyLicenseIsViolation` | An empty/missing license string is treated as a violation |
-
----
-
-### `internal/auditor` — Handler
-
-The `AuditHandler` tests use an **inline `mockRegistry`** struct that implements
-`RegistryClient` from a deterministic in-memory map. No real HTTP is required.
-
-| Test | What it verifies |
-|:---|:---|
-| `TestHandleHappyPath` | Two unseen deps → 2 child jobs, 1 stored node, 2 stored edges |
-| `TestHandleVerdictPolicyViolation` | Disallowed license → `VerdictPolicyViolation` on stored node |
-| `TestHandleDeduplicatesAlreadySeenPackage` | Package already in store → `nil` jobs, `nil` error, no edges written |
-| `TestHandleSkipsChildJobForSeenDependency` | One seen, one unseen dep → 1 child job, but both edges recorded |
-| `TestHandleRegistryErrorPropagates` | Registry failure → error returned, nothing written to stores |
-| `TestHandleBadPayloadReturnsError` | Malformed JSON payload → unmarshal error before registry is called |
-
----
-
-### `internal/worker`
-
-The pool tests use small in-file handler types (`noopHandler`, `countingHandler`,
-`selfFeedingHandler`, and the `handlerFunc` adapter) so that tests stay
-self-contained.
-
-| Test | What it verifies |
-|:---|:---|
-| `TestPoolProcessesAllJobs` | 10 submitted jobs → handler called exactly 10 times, Done fires |
-| `TestPoolDoneFiresOnlyAfterWork` | Done fires after a single job's inFlight counter drops to zero |
-| `TestPoolSelfFeedingExpansion` | Root → child → grandchild → Done (3 jobs total, no more) |
-| `TestPoolWorkerCountBounded` | Pool of 3 handles exactly 3 jobs, Done fires, workers exit cleanly |
-
----
-
-## Mocking Strategy
-
-| Component | Approach |
-|:---|:---|
-| `RegistryClient` | Inline `mockRegistry` in `handler_test.go` — deterministic, no HTTP |
-| `job.Handler` | Inline `noopHandler`, `countingHandler`, `selfFeedingHandler` in `pool_test.go` |
-| `http.Client` | Not mocked — `NpmClient.baseURL` is injectable for future integration tests |
-
----
-
-## Not Yet Tested
-
-These components have no tests because they are not yet implemented:
-
-| Package | Reason |
-|:---|:---|
-| `internal/depfile` | Stub — implementation pending |
-| `internal/auditor/report.go` | Stub — implementation pending |
-| `cmd/auditor/main.go` | Stub — entry point pending |
-
-Integration test (mock-registry `httptest.Server` end-to-end) is tracked in
-the phase 1 exit criteria and will be added once `depfile` and `report` are
-implemented.
+M1 tests establish the documented single-executor mode with local PostgreSQL and
+recorded/synthetic registry data. They do not establish multi-process lease safety,
+full npm installation parity, live-registry performance or security accuracy.
+Lease expiry/stale-owner tests, advisory matching, risk evaluation, API contracts,
+frontend flows and benchmarks belong to their later milestones.

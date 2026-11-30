@@ -3,3 +3,10 @@
 
 # Local auditor smoke-test fixture
 testdata/mock-package.json
+
+# Generated local build, document and frontend artifacts
+/bin/
+/output/
+/tmp/
+node_modules/
+/web/dist/

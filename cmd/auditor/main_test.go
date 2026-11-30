@@ -51,3 +51,16 @@ func TestShutdownTimeoutFromEnvRejectsNonPositiveDuration(t *testing.T) {
 		})
 	}
 }
+
+func TestParseArgsModes(t *testing.T) {
+	for _, args := range [][]string{{"package.json"}, {"--package", "@scope/package", "--version", "1.2.3"}, {"--resume", "scan-id"}} {
+		if _, err := parseArgs(args); err != nil {
+			t.Fatalf("%v: %v", args, err)
+		}
+	}
+	for _, args := range [][]string{nil, {"one.json", "two.json"}, {"--package", "package"}, {"--version", "1.0.0"}, {"--resume", "id", "package.json"}, {"--package", "p", "--version", "1.0.0", "--resume", "id"}} {
+		if _, err := parseArgs(args); err == nil {
+			t.Fatalf("accepted conflicting/incomplete arguments: %v", args)
+		}
+	}
+}

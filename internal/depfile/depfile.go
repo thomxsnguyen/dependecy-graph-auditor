@@ -12,6 +12,7 @@ import (
 // Dependency represents a single entry from a dependency file.
 type Dependency struct {
 	Name         string
+	Kind         string // production or development
 	VersionRange string // raw range from the file, e.g., "^4.18.0"
 }
 
@@ -43,12 +44,12 @@ func ParsePackageJSON(path string, includeDevDeps bool) ([]Dependency, error) {
 	var deps []Dependency
 
 	for name, versionRange := range pkg.Dependencies {
-		deps = append(deps, Dependency{Name: name, VersionRange: versionRange})
+		deps = append(deps, Dependency{Name: name, VersionRange: versionRange, Kind: "production"})
 	}
 
 	if includeDevDeps {
 		for name, versionRange := range pkg.DevDependencies {
-			deps = append(deps, Dependency{Name: name, VersionRange: versionRange})
+			deps = append(deps, Dependency{Name: name, VersionRange: versionRange, Kind: "development"})
 		}
 	}
 

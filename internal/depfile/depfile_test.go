@@ -179,3 +179,24 @@ func TestParsePackageJSONInvalidJSON(t *testing.T) {
 		t.Error("expected error for invalid JSON, got nil")
 	}
 }
+
+func TestParsePreservesDependencyKinds(t *testing.T) {
+	path := writeTempPackageJSON(t, map[string]any{
+		"dependencies":    map[string]string{"shared": "1.0.0"},
+		"devDependencies": map[string]string{"shared": "2.0.0"},
+	})
+	deps, err := depfile.ParsePackageJSON(path, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(deps) != 2 {
+		t.Fatal(deps)
+	}
+	seen := map[string]string{}
+	for _, d := range deps {
+		seen[d.Kind] = d.VersionRange
+	}
+	if seen["production"] != "1.0.0" || seen["development"] != "2.0.0" {
+		t.Fatal(seen)
+	}
+}

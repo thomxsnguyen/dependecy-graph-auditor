@@ -139,7 +139,7 @@ func buildSummary(root string, allPkgs []Package, violations []PackageViolation,
 		fmt.Fprintf(&b, "    Path: %s\n", strings.Join(v.Path, " → "))
 	}
 
-	fmt.Fprintf(&b, "\nClean: %d packages passed all checks.\n", clean)
+	fmt.Fprintf(&b, "\nLicense allowlist: %d packages passed. Security was not evaluated.\n", clean)
 	return b.String()
 }
 

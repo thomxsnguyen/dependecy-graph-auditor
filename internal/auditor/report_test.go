@@ -69,7 +69,7 @@ func TestReportNoViolations(t *testing.T) {
 	if !strings.Contains(r.Summary, "Policy violations: 0") {
 		t.Errorf("Summary missing 'Policy violations: 0':\n%s", r.Summary)
 	}
-	if !strings.Contains(r.Summary, "Clean: 1 packages passed all checks.") {
+	if !strings.Contains(r.Summary, "License allowlist: 1 packages passed. Security was not evaluated.") {
 		t.Errorf("Summary missing clean count:\n%s", r.Summary)
 	}
 }
@@ -176,7 +176,7 @@ func TestReportSummaryFormat(t *testing.T) {
 		"evil@0.1.0",
 		"GPL-3.0",
 		"license not in allowlist",
-		"Clean: 1 packages passed all checks.",
+		"License allowlist: 1 packages passed. Security was not evaluated.",
 	}
 	for _, want := range checks {
 		if !strings.Contains(r.Summary, want) {

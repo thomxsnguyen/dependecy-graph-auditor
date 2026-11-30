@@ -12,10 +12,12 @@ type Package struct {
 
 // DependencyEdge is a directed "depends on" relationship in the graph.
 type DependencyEdge struct {
-	FromName    string
-	FromVersion string
-	ToName      string
-	ToVersion   string
+	FromName      string
+	FromVersion   string
+	ToName        string
+	ToVersion     string
+	DeclaredRange string
+	Kind          string
 }
 
 // PackageStore is a thread-safe set of audited packages keyed by "name@version".

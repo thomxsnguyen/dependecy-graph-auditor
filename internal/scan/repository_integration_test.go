@@ -399,3 +399,78 @@ func TestKilledWorkerPreservesGraphAndChildren(t *testing.T) {
 		}
 	}
 }
+
+func TestGracefulStopPreservesChildFrontier(t *testing.T) {
+	r, _, _ := testDB(t)
+	id := create(t, r, Request{Name: "root", Version: "1.0.0"})
+	entered := make(chan struct{})
+	release := make(chan struct{})
+	result := make(chan error, 1)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	reg := registryFunc(func(context.Context, string, string) (*auditor.PackageMetadata, error) {
+		close(entered)
+		<-release
+		m := meta("root", "1.0.0", map[string]string{"child": "1.0.0"})
+		return &m, nil
+	})
+	go func() { result <- r.Run(ctx, id, reg, RunOptions{Workers: 1, ShutdownTimeout: time.Second}) }()
+	select {
+	case <-entered:
+	case <-time.After(5 * time.Second):
+		t.Fatal("worker not started")
+	}
+	cancel()
+	close(release)
+	select {
+	case err := <-result:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("drain hung")
+	}
+	s, _ := r.Status(context.Background(), id)
+	g, _ := r.Graph(context.Background(), id)
+	if s.Pending != 1 || s.Completed != 1 || s.State != "running" || len(g.Nodes) != 1 {
+		t.Fatalf("lost frontier: %+v %+v", s, g)
+	}
+	run(t, r, id, fixture{"child@1.0.0": meta("child", "1.0.0", nil)})
+}
+
+func TestDelayedRetrySurvivesScanRestart(t *testing.T) {
+	r, _, _ := testDB(t)
+	ctx := context.Background()
+	id := create(t, r, Request{Name: "p", Version: "1.0.0"})
+	j, found, err := r.claim(ctx, id)
+	if err != nil || !found {
+		t.Fatal(err)
+	}
+	var p Payload
+	if err = json.Unmarshal(j.Payload, &p); err != nil {
+		t.Fatal(err)
+	}
+	if err = r.fail(ctx, id, j, p, errors.New("temporary failure"), 150*time.Millisecond); err != nil {
+		t.Fatal(err)
+	}
+	var scheduled time.Time
+	if err = r.pool.QueryRow(ctx, `SELECT scheduled_at FROM jobs WHERE id=$1`, j.ID).Scan(&scheduled); err != nil {
+		t.Fatal(err)
+	}
+	s, err := r.Refresh(ctx, id)
+	if err != nil || s.State != "running" || s.Pending != 1 {
+		t.Fatalf("premature completion: %+v %v", s, err)
+	}
+	reg := registryFunc(func(context.Context, string, string) (*auditor.PackageMetadata, error) {
+		if time.Now().Before(scheduled) {
+			return nil, errors.New("claimed before available time")
+		}
+		m := meta("p", "1.0.0", nil)
+		return &m, nil
+	})
+	run(t, r, id, reg)
+	var attempts int
+	if err = r.pool.QueryRow(ctx, `SELECT attempts FROM jobs WHERE id=$1`, j.ID).Scan(&attempts); err != nil || attempts != 1 {
+		t.Fatalf("attempts=%d err=%v", attempts, err)
+	}
+}

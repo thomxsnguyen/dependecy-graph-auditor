@@ -138,7 +138,12 @@ func (r *Repository) Run(ctx context.Context, id string, registry auditor.Regist
 					// A malformed durable payload still exhausts its retry budget and is
 					// represented as unresolved with the original parsing error.
 					_ = json.Unmarshal(j.Payload, &p)
-					if err = r.fail(workCtx, id, j, p, err, opts.Backoff(j.Attempts+1)); err != nil {
+					delay := opts.Backoff(j.Attempts + 1)
+					var sourceError *auditor.RegistryHTTPError
+					if errors.As(err, &sourceError) && sourceError.RetryAfter > delay {
+						delay = sourceError.RetryAfter
+					}
+					if err = r.fail(workCtx, id, j, p, err, delay); err != nil {
 						errCh <- err
 						cancelStop()
 						return
@@ -184,6 +189,9 @@ func (h *crawlHandler) Handle(ctx context.Context, j job.Job) ([]job.Job, error)
 	}
 	if _, err := ms.StrictNewVersion(meta.Version); err != nil {
 		return nil, fmt.Errorf("registry returned a non-exact version: %w", err)
+	}
+	if _, err := ms.StrictNewVersion(p.Version); err == nil && meta.Version != p.Version {
+		return nil, errors.New("registry returned a different version for an exact request")
 	}
 	return nil, h.repo.commit(ctx, h.scanID, j, p, meta)
 }

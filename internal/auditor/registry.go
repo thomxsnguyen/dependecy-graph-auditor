@@ -5,10 +5,35 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"strconv"
+
+	ms "github.com/Masterminds/semver/v3"
 	"time"
 
 	"github.com/thomxsnguyen/mini-distributed-job-api/internal/semver"
 )
+
+// RegistryHTTPError preserves rate-limit timing for durable retry scheduling.
+type RegistryHTTPError struct {
+	Status     int
+	RetryAfter time.Duration
+}
+
+func (e *RegistryHTTPError) Error() string {
+	return fmt.Sprintf("npm registry returned HTTP %d", e.Status)
+}
+func registryHTTPError(resp *http.Response) *RegistryHTTPError {
+	e := &RegistryHTTPError{Status: resp.StatusCode}
+	value := resp.Header.Get("Retry-After")
+	if seconds, err := strconv.ParseInt(value, 10, 32); err == nil && seconds > 0 {
+		e.RetryAfter = time.Duration(seconds) * time.Second
+	} else if at, err := http.ParseTime(value); err == nil {
+		if delay := time.Until(at); delay > 0 {
+			e.RetryAfter = delay
+		}
+	}
+	return e
+}
 
 // PackageMetadata is the data returned by the registry for a single (name, version) pair.
 // Dependencies maps direct dependency names to their declared version ranges
@@ -99,6 +124,9 @@ func (c *NpmClient) FetchPackage(ctx context.Context, name, version string) (*Pa
 // If rangeStr is already an exact version (no operator characters), it is returned as-is
 // after verifying it parses — this avoids an unnecessary network round-trip.
 func (c *NpmClient) resolveVersion(ctx context.Context, name, rangeStr string) (string, error) {
+	if _, err := ms.StrictNewVersion(rangeStr); err == nil {
+		return rangeStr, nil
+	}
 	constraint, err := semver.ParseRange(rangeStr)
 	if err != nil {
 		// Fall back: treat the string as a literal tag (e.g. "latest", "next").
@@ -134,7 +162,7 @@ func (c *NpmClient) fetchAllVersions(ctx context.Context, name string) ([]string
 	defer resp.Body.Close()
 
 	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("npm: GET %s: unexpected status %d", url, resp.StatusCode)
+		return nil, fmt.Errorf("npm: GET %s: %w", url, registryHTTPError(resp))
 	}
 
 	// The compact manifest has the same "versions" key structure as the full doc.
@@ -169,10 +197,10 @@ func (c *NpmClient) fetchVersionMeta(ctx context.Context, name, version string) 
 	defer resp.Body.Close()
 
 	if resp.StatusCode == http.StatusNotFound {
-		return nil, fmt.Errorf("npm: %s@%s not found (404)", name, version)
+		return nil, fmt.Errorf("npm: %s@%s not found: %w", name, version, registryHTTPError(resp))
 	}
 	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("npm: GET %s: unexpected status %d", url, resp.StatusCode)
+		return nil, fmt.Errorf("npm: GET %s: %w", url, registryHTTPError(resp))
 	}
 
 	var meta npmVersionMeta

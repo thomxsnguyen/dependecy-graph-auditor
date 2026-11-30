@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/url"
 	"os"
 	"os/exec"
 	"os/signal"
@@ -80,6 +81,14 @@ func setupPhase5IntegrationDB(t *testing.T) *phase5IntegrationDB {
 	}
 	if _, err := pool.Exec(ctx, string(migration)); err != nil {
 		t.Fatalf("apply migration: %v", err)
+	}
+
+	scanMigration, err := os.ReadFile(filepath.Join(filepath.Dir(filename), "../../db/migrations/002_scans.sql"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, string(scanMigration)); err != nil {
+		t.Fatal(err)
 	}
 
 	t.Cleanup(func() {
@@ -464,5 +473,38 @@ func TestPhase5AuditorSmoke(t *testing.T) {
 	status, _, _ := phase5JobState(t, db, rootID)
 	if status != job.StatusCompleted {
 		t.Fatalf("auditor smoke job status=%q, want %q", status, job.StatusCompleted)
+	}
+}
+
+func TestPersistentCLIEmptyManifestAndResume(t *testing.T) {
+	db := setupPhase5IntegrationDB(t)
+	parsed, err := url.Parse(db.url)
+	if err != nil {
+		t.Fatal(err)
+	}
+	query := parsed.Query()
+	query.Set("search_path", db.schema)
+	parsed.RawQuery = query.Encode()
+	t.Setenv("DATABASE_URL", parsed.String())
+	path := filepath.Join(t.TempDir(), "package.json")
+	if err = os.WriteFile(path, []byte(`{"name":"local-empty"}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err = runCLI([]string{path}); err != nil {
+		t.Fatal(err)
+	}
+	var id, status, ecosystem string
+	if err = db.pool.QueryRow(context.Background(), `SELECT s.id,s.status,p.ecosystem FROM scans s JOIN scan_packages p ON p.scan_id=s.id`).Scan(&id, &status, &ecosystem); err != nil {
+		t.Fatal(err)
+	}
+	if status != "completed" || ecosystem != "local" {
+		t.Fatalf("status=%s ecosystem=%s", status, ecosystem)
+	}
+	if err = runCLI([]string{"--resume", id}); err != nil {
+		t.Fatal(err)
+	}
+	var count int
+	if err = db.pool.QueryRow(context.Background(), `SELECT count(*) FROM scans`).Scan(&count); err != nil || count != 1 {
+		t.Fatalf("resume created a new scan: count=%d err=%v", count, err)
 	}
 }

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"regexp"
 	"time"
 
 	ms "github.com/Masterminds/semver/v3"
@@ -16,6 +17,8 @@ import (
 
 const jobType = "scan_package"
 
+var npmName = regexp.MustCompile(`^(?:@[a-z0-9][a-z0-9._-]*/)?[a-z0-9][a-z0-9._-]*$`)
+
 type Repository struct{ pool *pgxpool.Pool }
 
 func NewRepository(pool *pgxpool.Pool) *Repository { return &Repository{pool: pool} }
@@ -25,6 +28,9 @@ func (r *Repository) Create(ctx context.Context, req Request) (string, error) {
 		return "", errors.New("scan root name is required")
 	}
 	if !req.Local {
+		if len(req.Name) > 214 || !npmName.MatchString(req.Name) {
+			return "", errors.New("invalid npm package name")
+		}
 		if _, err := ms.StrictNewVersion(req.Version); err != nil {
 			return "", fmt.Errorf("root requires an exact version: %w", err)
 		}

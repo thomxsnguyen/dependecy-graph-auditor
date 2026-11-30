@@ -3,7 +3,10 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"flag"
 	"fmt"
+	"io"
 	"log"
 	"os"
 	"os/signal"
@@ -13,113 +16,141 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/thomxsnguyen/mini-distributed-job-api/internal/auditor"
 	"github.com/thomxsnguyen/mini-distributed-job-api/internal/depfile"
-	"github.com/thomxsnguyen/mini-distributed-job-api/internal/dlq"
-	"github.com/thomxsnguyen/mini-distributed-job-api/internal/job"
-	"github.com/thomxsnguyen/mini-distributed-job-api/internal/queue"
-	storepg "github.com/thomxsnguyen/mini-distributed-job-api/internal/store/postgres"
-	"github.com/thomxsnguyen/mini-distributed-job-api/internal/worker"
+	"github.com/thomxsnguyen/mini-distributed-job-api/internal/scan"
 )
 
 const defaultShutdownTimeout = 30 * time.Second
 
+type cliOptions struct{ path, name, version, resume string }
+
+func parseArgs(args []string) (cliOptions, error) {
+	var o cliOptions
+	fs := flag.NewFlagSet("auditor", flag.ContinueOnError)
+	fs.SetOutput(io.Discard)
+	fs.StringVar(&o.name, "package", "", "npm package name")
+	fs.StringVar(&o.version, "version", "", "exact npm version")
+	fs.StringVar(&o.resume, "resume", "", "persisted scan ID")
+	if err := fs.Parse(args); err != nil {
+		return o, err
+	}
+	if fs.NArg() > 1 {
+		return o, errors.New("expected one package.json path")
+	}
+	if fs.NArg() == 1 {
+		o.path = fs.Arg(0)
+	}
+	modes := 0
+	if o.path != "" {
+		modes++
+	}
+	if o.resume != "" {
+		modes++
+	}
+	if o.name != "" || o.version != "" {
+		modes++
+		if o.name == "" || o.version == "" {
+			return o, errors.New("--package and --version are required together")
+		}
+	}
+	if modes != 1 {
+		return o, errors.New("usage: auditor <package.json> | --package <name> --version <exact-version> | --resume <scan-id>")
+	}
+	return o, nil
+}
+
 func main() {
-	// 1. Read a package.json path from CLI args.
-	if len(os.Args) < 2 {
-		fmt.Fprintf(os.Stderr, "usage: auditor <path/to/package.json>\n")
+	if err := runCLI(os.Args[1:]); err != nil {
+		log.Print(err)
 		os.Exit(1)
 	}
-	pkgJSONPath := os.Args[1]
-	shutdownTimeout, err := shutdownTimeoutFromEnv()
+}
+func runCLI(args []string) error {
+	options, err := parseArgs(args)
 	if err != nil {
-		log.Fatalf("configuration: %v", err)
+		return err
 	}
-
-	// 2. Parse it → extract direct dependencies (prod + dev by default).
-	deps, err := depfile.ParsePackageJSON(pkgJSONPath, true)
+	timeout, err := shutdownTimeoutFromEnv()
 	if err != nil {
-		log.Fatalf("depfile: %v", err)
+		return err
 	}
-	if len(deps) == 0 {
-		fmt.Println("No dependencies found in package.json — nothing to audit.")
-		return
+	var request scan.Request
+	if options.resume == "" {
+		if options.path != "" {
+			deps, err := depfile.ParsePackageJSON(options.path, true)
+			if err != nil {
+				return err
+			}
+			request = scan.Request{Name: rootNameFromFile(options.path), Local: true}
+			for _, d := range deps {
+				request.Dependencies = append(request.Dependencies, scan.Dependency{Name: d.Name, Range: d.VersionRange, Kind: d.Kind})
+			}
+		} else {
+			request = scan.Request{Name: options.name, Version: options.version}
+		}
 	}
-
-	// Derive the root name from the package.json "name" field if present,
-	// otherwise fall back to the file path.
-	rootName := rootNameFromFile(pkgJSONPath)
-
-	// 3. Version ranges are resolved lazily by the registry client when each
-	//    job is processed — no pre-flight resolution is needed here.
-
-	// 4. Create infrastructure.
-	workCtx := context.Background()
-	signalCtx, stopSignals := signal.NotifyContext(
-		context.Background(),
-		os.Interrupt,
-		syscall.SIGTERM,
-	)
-	defer stopSignals()
-
 	databaseURL := os.Getenv("DATABASE_URL")
 	if databaseURL == "" {
-		log.Fatal("DATABASE_URL is required (see .env.example)")
+		return errors.New("DATABASE_URL is required (see .env.example)")
 	}
-	dbPool, err := pgxpool.New(workCtx, databaseURL)
+	setupCtx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	db, err := pgxpool.New(setupCtx, databaseURL)
 	if err != nil {
-		log.Fatalf("postgres: open pool: %v", err)
+		return err
 	}
-	defer dbPool.Close()
-	if err := dbPool.Ping(workCtx); err != nil {
-		log.Fatalf("postgres: ping: %v", err)
+	defer db.Close()
+	if err = db.Ping(setupCtx); err != nil {
+		return fmt.Errorf("postgres: %w", err)
 	}
-
-	jobStore := storepg.New(dbPool)
-	const bufferSize = 100
-	q := queue.New(bufferSize, jobStore)
-	deadLetters := dlq.New(jobStore)
-
-	pkgStore := auditor.NewPackageStore()
-	edgeStore := auditor.NewEdgeStore()
-	reg := auditor.NewNpmClient()
-	policy := auditor.LicensePolicy{}
-	handler := auditor.NewAuditHandler(reg, policy, pkgStore, edgeStore)
-
-	// 5. Seed the queue: one job per direct dependency.
-	const poolSize = 10
-	pool := worker.NewWithOptions(poolSize, q, handler,
-		worker.WithStore(jobStore),
-		worker.WithDLQ(deadLetters),
-	)
-
-	for _, d := range deps {
-		payload, err := json.Marshal(auditor.AuditPayload{Name: d.Name, Version: d.VersionRange})
+	repo := scan.NewRepository(db)
+	id := options.resume
+	if id == "" {
+		id, err = repo.Create(setupCtx, request)
 		if err != nil {
-			log.Fatalf("marshal seed job for %s: %v", d.Name, err)
+			return err
 		}
-		pool.Submit(job.NewJob("audit_package", payload))
 	}
-
-	// 6 & 7. Start the worker pool.
-	pool.Start(workCtx)
-
-	// 8. Wait for normal completion or a shutdown signal. The signal context is
-	// deliberately not passed to the pool, so active handlers keep their work
-	// context while the pool drains.
-	select {
-	case <-pool.Done():
-	case <-signalCtx.Done():
+	fmt.Printf("Scan: %s\nResume: auditor --resume %s\n", id, id)
+	signalCtx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	if err = repo.Run(signalCtx, id, auditor.NewNpmClient(), scan.RunOptions{ShutdownTimeout: timeout}); err != nil {
+		return err
 	}
-
-	shutdownCtx, cancelShutdown := context.WithTimeout(context.Background(), shutdownTimeout)
-	defer cancelShutdown()
-	if err := pool.Shutdown(shutdownCtx); err != nil {
-		log.Printf("shutdown deadline %s exceeded: %v", shutdownTimeout, err)
-		os.Exit(1)
+	reportCtx, cancelReport := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancelReport()
+	status, err := repo.Status(reportCtx, id)
+	if err != nil {
+		return err
 	}
-
-	// 9 & 10. Generate and print the report.
-	report := auditor.GenerateReport(pkgStore, edgeStore, rootName)
-	fmt.Print(report.Summary)
+	graph, err := repo.Graph(reportCtx, id)
+	if err != nil {
+		return err
+	}
+	fmt.Printf("Traversal status: %s (pending=%d, running=%d, exhausted=%d)\nSecurity: not evaluated (M1)\n", status.State, status.Pending, status.Running, status.DeadLettered)
+	packages := auditor.NewPackageStore()
+	edges := auditor.NewEdgeStore()
+	policy := auditor.LicensePolicy{}
+	for _, n := range graph.Nodes {
+		if n.Ecosystem == "local" {
+			continue
+		}
+		packages.Add(auditor.Package{Name: n.Name, Version: n.Version, License: n.Metadata.License, Verdict: policy.Check(n.Metadata)})
+	}
+	for _, e := range graph.Edges {
+		edges.Add(auditor.DependencyEdge{FromName: e.FromName, FromVersion: e.FromVersion, ToName: e.ToName, ToVersion: e.ToVersion, DeclaredRange: e.DeclaredRange, Kind: e.Kind})
+	}
+	root := status.RootName
+	if !status.LocalRoot {
+		root += "@" + status.RequestedVersion
+	}
+	fmt.Print(auditor.GenerateReport(packages, edges, root).Summary)
+	for _, u := range graph.Unresolved {
+		fmt.Printf("Unresolved: %s@%s (%s): %s\n", u.Name, u.DeclaredRange, u.Kind, u.Reason)
+	}
+	if status.State == "partial" || status.State == "failed" {
+		return fmt.Errorf("scan %s: %s traversal; see unresolved dependencies", id, status.State)
+	}
+	return nil
 }
 
 func shutdownTimeoutFromEnv() (time.Duration, error) {
@@ -127,7 +158,6 @@ func shutdownTimeoutFromEnv() (time.Duration, error) {
 	if value == "" {
 		return defaultShutdownTimeout, nil
 	}
-
 	timeout, err := time.ParseDuration(value)
 	if err != nil {
 		return 0, fmt.Errorf("SHUTDOWN_TIMEOUT %q is not a valid duration: %w", value, err)
@@ -137,16 +167,12 @@ func shutdownTimeoutFromEnv() (time.Duration, error) {
 	}
 	return timeout, nil
 }
-
-// rootNameFromFile reads the "name" field from a package.json file.
-// If the file cannot be read or has no "name", it falls back to the path string.
 func rootNameFromFile(path string) string {
 	f, err := os.Open(path)
 	if err != nil {
 		return path
 	}
 	defer f.Close()
-
 	var pkg struct {
 		Name string `json:"name"`
 	}

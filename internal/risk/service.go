@@ -5,10 +5,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"github.com/jackc/pgx/v5"
+	"sort"
 	"strings"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/thomxsnguyen/mini-distributed-job-api/internal/scan"
 )
@@ -49,7 +50,7 @@ func (s *Service) Analyze(ctx context.Context, id string) (Report, error) {
 		return Report{}, err
 	}
 	now := time.Now().UTC()
-	r := Report{ScanID: id, Status: status.State, ObservedAt: now, ScoringVersion: RuleVersion, Findings: []Finding{}, Coverage: map[string]Coverage{}, Sources: map[string]json.RawMessage{}, DirectScores: map[string]float64{}, ExposureScores: map[string]float64{}}
+	r := Report{Package: status.RootName, Version: status.RequestedVersion, ScanID: id, Status: status.State, ObservedAt: now, ScoringVersion: RuleVersion, Findings: []Finding{}, Coverage: map[string]Coverage{}, Sources: map[string]json.RawMessage{}, DirectScores: map[string]float64{}, ExposureScores: map[string]float64{}}
 	m, paths := GraphMetrics(g, status)
 	r.Complexity = m
 	r.Dataset = "live-observations"
@@ -168,6 +169,22 @@ func (s *Service) Analyze(ctx context.Context, id string) (Report, error) {
 		}
 	}
 	r.DirectDependencyCount = len(children)
+	ranks := map[string]int{"critical": 0, "high": 1, "moderate": 2, "medium": 2, "unknown": 3, "low": 4}
+	sort.SliceStable(r.Findings, func(i, j int) bool {
+		a, b := r.Findings[i], r.Findings[j]
+		ra, ok := ranks[a.Severity]
+		if !ok {
+			ra = 3
+		}
+		rb, ok := ranks[b.Severity]
+		if !ok {
+			rb = 3
+		}
+		if ra != rb {
+			return ra < rb
+		}
+		return a.Package+"@"+a.Version+":"+a.RuleID < b.Package+"@"+b.Version+":"+b.RuleID
+	})
 	ProvisionalScores(&r)
 	r.FinishedAt = time.Now().UTC()
 	if err = s.save(ctx, r); err != nil {

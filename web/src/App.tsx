@@ -250,6 +250,16 @@ export default function App() {
                   probabilities. Critical advisories remain visible regardless
                   of aggregate score.
                 </p>
+                {report.findings.some(
+                  (f) =>
+                    f.dimension === "vulnerabilities" &&
+                    f.severity === "critical",
+                ) && (
+                  <p className="error">
+                    Critical known advisories are present. Review the evidence
+                    independently of the aggregate score.
+                  </p>
+                )}
                 <section className="dimensions">
                   {Object.entries(labels).map(([d, label]) => {
                     const coverage = report.coverage[d];

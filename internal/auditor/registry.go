@@ -7,8 +7,9 @@ import (
 	"net/http"
 	"strconv"
 
-	ms "github.com/Masterminds/semver/v3"
 	"time"
+
+	ms "github.com/Masterminds/semver/v3"
 
 	"github.com/thomxsnguyen/mini-distributed-job-api/internal/semver"
 )

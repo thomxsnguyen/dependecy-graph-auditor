@@ -18,6 +18,8 @@ export type Coverage = {
   errors: string[];
 };
 export type Report = {
+  package?: string;
+  version?: string;
   dataset?: string;
   scan_id: string;
   status: string;

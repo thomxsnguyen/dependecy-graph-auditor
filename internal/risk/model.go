@@ -37,6 +37,8 @@ type Complexity struct {
 	Cyclic             bool `json:"cyclic"`
 }
 type Report struct {
+	Package               string              `json:"package"`
+	Version               string              `json:"version"`
 	FinishedAt            time.Time           `json:"finished_at"`
 	DirectDependencyCount int                 `json:"direct_dependency_count"`
 	Dataset               string              `json:"dataset"`

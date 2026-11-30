@@ -167,7 +167,45 @@ func (a *API) graph(w http.ResponseWriter, r *http.Request) {
 	totalNodes, totalEdges := len(g.Nodes), len(g.Edges)
 	truncated := len(g.Nodes) > limit || len(g.Edges) > limit || len(g.Unresolved) > limit
 	if len(g.Nodes) > limit {
-		g.Nodes = g.Nodes[:limit]
+		status, err := a.Repo.Status(r.Context(), r.PathValue("id"))
+		if err != nil {
+			failure(w, err)
+			return
+		}
+		root := status.RootName + "@" + status.RequestedVersion
+		if status.LocalRoot {
+			root = status.RootName + "@"
+		}
+		byID := map[string]scan.Node{}
+		adj := map[string][]string{}
+		for _, n := range g.Nodes {
+			byID[n.Name+"@"+n.Version] = n
+		}
+		for _, e := range g.Edges {
+			from := e.FromName + "@" + e.FromVersion
+			adj[from] = append(adj[from], e.ToName+"@"+e.ToVersion)
+		}
+		nodes := []scan.Node{}
+		seen := map[string]bool{}
+		queue := []string{root}
+		for len(queue) > 0 && len(nodes) < limit {
+			key := queue[0]
+			queue = queue[1:]
+			if seen[key] {
+				continue
+			}
+			seen[key] = true
+			if n, ok := byID[key]; ok {
+				nodes = append(nodes, n)
+				queue = append(queue, adj[key]...)
+			}
+		}
+		g.Nodes = nodes
+	}
+	// Graph consumers need identities/relationships; raw dependency maps are
+	// persisted evidence, not an unbounded second graph nested in each node.
+	for i := range g.Nodes {
+		g.Nodes[i].Metadata.Dependencies = nil
 	}
 	selected := map[string]bool{}
 	for _, n := range g.Nodes {

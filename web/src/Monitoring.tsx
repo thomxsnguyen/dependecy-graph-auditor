@@ -260,6 +260,9 @@ export function Monitoring({
                 {[comparison.left, comparison.right].map((r, i) => (
                   <article key={i}>
                     <span>{i === 0 ? "CURRENT" : "COMPARISON"}</span>
+                    <h3>
+                      {r.package ? `${r.package}@${r.version}` : r.scan_id}
+                    </h3>
                     <strong>
                       {r.aggregate == null
                         ? "Unknown"

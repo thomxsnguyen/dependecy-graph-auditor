@@ -100,3 +100,33 @@ type signalsFixture struct{}
 func (signalsFixture) Evaluate(context.Context, scan.Node, time.Time) (risk.Evaluation, error) {
 	return risk.Evaluation{Coverage: map[string]risk.Coverage{"maintenance": {State: "complete"}, "release_anomalies": {State: "complete"}}}, nil
 }
+
+// A bounded graph must retain its root, even when it sorts after its children.
+func TestBoundedGraphKeepsRootAndExactEndpoints(t *testing.T) {
+	db := testdb.New(t)
+	ctx := context.Background()
+	repo := scan.NewRepository(db)
+	id, err := repo.Create(ctx, scan.Request{Name: "zroot", Local: true, Dependencies: []scan.Dependency{{Name: "aaa", Range: "1.0.0", Kind: "production"}, {Name: "bbb", Range: "1.0.0", Kind: "production"}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = repo.Run(ctx, id, registryFixture{}, scan.RunOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	handler := (&API{Repo: repo}).Handler()
+	w := httptest.NewRecorder()
+	handler.ServeHTTP(w, httptest.NewRequest("GET", "/scans/"+id+"/graph?limit=1", nil))
+	if w.Code != 200 {
+		t.Fatal(w.Body.String())
+	}
+	var g struct {
+		scan.Graph
+		Truncated bool `json:"truncated"`
+	}
+	if err = json.Unmarshal(w.Body.Bytes(), &g); err != nil {
+		t.Fatal(err)
+	}
+	if len(g.Nodes) != 1 || g.Nodes[0].Name != "zroot" || !g.Truncated || len(g.Edges) != 0 {
+		t.Fatalf("%+v", g)
+	}
+}

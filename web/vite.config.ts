@@ -6,6 +6,7 @@ export default defineConfig({
       "/watchlist": "http://127.0.0.1:8080",
       "/history": "http://127.0.0.1:8080",
       "/metrics": "http://127.0.0.1:8080",
+      "/compare": "http://127.0.0.1:8080",
     },
   },
   test: { environment: "jsdom", globals: true },

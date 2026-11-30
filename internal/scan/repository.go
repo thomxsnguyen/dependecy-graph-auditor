@@ -153,6 +153,15 @@ func (r *Repository) fail(ctx context.Context, scanID string, j job.Job, p Paylo
 		return err
 	}
 	defer tx.Rollback(ctx)
+	var state string
+	if err = tx.QueryRow(ctx, `SELECT status FROM jobs WHERE id=$1 AND scan_id=$2 FOR UPDATE`, j.ID, scanID).Scan(&state); err != nil {
+		return err
+	}
+	// An already committed or rescheduled delivery cannot create a second
+	// terminal record. M1 has a single executor; leases remain a later concern.
+	if state != "running" {
+		return nil
+	}
 	j.Attempts++
 	if j.Attempts < j.MaxAttempts {
 		_, err = tx.Exec(ctx, `UPDATE jobs SET status='pending',attempts=$2,scheduled_at=NOW()+$3::interval WHERE id=$1 AND scan_id=$4 AND status='running'`, j.ID, j.Attempts, fmt.Sprintf("%f seconds", delay.Seconds()), scanID)

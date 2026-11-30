@@ -474,3 +474,26 @@ func TestDelayedRetrySurvivesScanRestart(t *testing.T) {
 		t.Fatalf("attempts=%d err=%v", attempts, err)
 	}
 }
+
+func TestDuplicateFailureDoesNotDuplicateTerminalEvidence(t *testing.T) {
+	r, _, _ := testDB(t)
+	ctx := context.Background()
+	id := create(t, r, Request{Name: "p", Version: "1.0.0"})
+	if _, err := r.pool.Exec(ctx, `UPDATE jobs SET max_attempts=1 WHERE scan_id=$1`, id); err != nil {
+		t.Fatal(err)
+	}
+	j, found, err := r.claim(ctx, id)
+	if err != nil || !found {
+		t.Fatal(err)
+	}
+	p := Payload{Name: "p", Version: "1.0.0", Kind: "root"}
+	for i := 0; i < 2; i++ {
+		if err = r.fail(ctx, id, j, p, errors.New("source error"), 0); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var count int
+	if err = r.pool.QueryRow(ctx, `SELECT count(*) FROM dlq WHERE job_id=$1`, j.ID).Scan(&count); err != nil || count != 1 {
+		t.Fatalf("duplicate terminal evidence: %d %v", count, err)
+	}
+}

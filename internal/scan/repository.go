@@ -24,16 +24,8 @@ type Repository struct{ pool *pgxpool.Pool }
 func NewRepository(pool *pgxpool.Pool) *Repository { return &Repository{pool: pool} }
 
 func (r *Repository) Create(ctx context.Context, req Request) (string, error) {
-	if req.Name == "" {
-		return "", errors.New("scan root name is required")
-	}
-	if !req.Local {
-		if len(req.Name) > 214 || !npmName.MatchString(req.Name) {
-			return "", errors.New("invalid npm package name")
-		}
-		if _, err := ms.StrictNewVersion(req.Version); err != nil {
-			return "", fmt.Errorf("root requires an exact version: %w", err)
-		}
+	if err := Validate(req); err != nil {
+		return "", err
 	}
 	id := job.NewJobID()
 	tx, err := r.pool.Begin(ctx)
@@ -269,4 +261,23 @@ func (r *Repository) Graph(ctx context.Context, id string) (Graph, error) {
 		g.Unresolved = append(g.Unresolved, u)
 	}
 	return g, rows.Err()
+}
+
+// Validate checks submission input without opening a database transaction.
+func Validate(req Request) error {
+	if req.Name == "" {
+		return errors.New("scan root name is required")
+	}
+	if !req.Local {
+		if len(req.Name) > 214 || !npmName.MatchString(req.Name) {
+			return errors.New("invalid npm package name")
+		}
+		if _, err := ms.StrictNewVersion(req.Version); err != nil {
+			return fmt.Errorf("root requires an exact version: %w", err)
+		}
+	}
+	if req.Local && req.Version != "" {
+		return errors.New("local root version must be empty")
+	}
+	return nil
 }

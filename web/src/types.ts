@@ -6,4 +6,4 @@ export type Node={name:string;version:string;ecosystem:string};
 export type Edge={from_name:string;from_version:string;to_name:string;to_version:string;declared_range:string;kind:string};
 export type Graph={nodes:Node[];edges:Edge[];unresolved:{name:string;declared_range:string;reason:string}[];truncated:boolean;total_nodes:number;total_edges:number};
 export const key=(n:Node)=>`${n.name}@${n.version}`;
-export async function get<T>(path:string,init?:RequestInit):Promise<T>{const response=await fetch(path,init);const body=await response.json();if(!response.ok)throw new Error(body.error?.message||`Request failed (${response.status})`);return body as T;}
+export async function get<T>(path:string,init?:RequestInit):Promise<T>{const response=await fetch(path,init);if(response.status===204)return undefined as T;const body=await response.json();if(!response.ok)throw new Error(body.error?.message||`Request failed (${response.status})`);return body as T;}

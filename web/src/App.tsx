@@ -1,6 +1,7 @@
 import {useEffect,useState} from 'react';
 import {Finding,Graph,Report,Status,get} from './types';
 import {GraphView} from './GraphView';
+import {Monitoring} from './Monitoring';
 import './style.css';
 const labels:Record<string,string>={vulnerabilities:'Known vulnerabilities',maintenance:'Maintenance',release_anomalies:'Release anomalies',complexity:'Dependency complexity'};
 export default function App(){
@@ -14,7 +15,7 @@ export default function App(){
  },[scanID]);
  const submit=async(e:React.FormEvent)=>{e.preventDefault();setError('');setBusy(true);try{const result=await get<{id:string}>('/scans',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({package:name.trim(),version:version.trim()})});setScanID(result.id);history.replaceState(null,'',`?scan=${result.id}`);}catch(e){setError((e as Error).message);}finally{setBusy(false);}};
  const findings=report?.findings.filter(f=>!node||`${f.package}@${f.version}`===node)||[];
- return <div className="shell"><aside><a className="brand" href="/">◈ <span>PACKAGE<br/>RISK ENGINE</span></a><div className="nav-label">WORKSPACE</div><a className="nav active" href="#analysis">↗ Package analysis</a><a className="nav" href="#findings">≡ Evidence & findings</a><a className="nav" href="#graph">⌘ Dependency graph</a><div className="aside-note"><span className="dot"/> npm ecosystem<br/><small>Evidence, before assumptions.</small></div></aside>
+ return <div className="shell"><aside><a className="brand" href="/">◈ <span>PACKAGE<br/>RISK ENGINE</span></a><div className="nav-label">WORKSPACE</div><a className="nav active" href="#analysis">↗ Package analysis</a><a className="nav" href="#findings">≡ Evidence & findings</a><a className="nav" href="#graph">⌘ Dependency graph</a><a className="nav" href="#monitoring">◷ Monitoring & history</a><div className="aside-note"><span className="dot"/> npm ecosystem<br/><small>Evidence, before assumptions.</small></div></aside>
  <main id="analysis"><header><div><span className="eyebrow">SUPPLY CHAIN / PACKAGE INTELLIGENCE</span><h1>Would you trust<br/>this dependency?</h1><p>Inspect known advisories, release signals and the dependencies beneath them.</p></div><span className="badge">OBSERVABLE RISK · EXPLAINED</span></header>
  <form onSubmit={submit} className="scan-form"><label>npm package<input aria-label="npm package" required placeholder="@scope/package or package" value={name} onChange={e=>setName(e.target.value)}/></label><label>Exact version<input aria-label="Exact version" required placeholder="1.2.3" value={version} onChange={e=>setVersion(e.target.value)}/></label><button disabled={busy}>{busy?'Submitting…':'Analyze package ↗'}</button></form>
  {error&&<p role="alert" className="error">{error}</p>}
@@ -28,5 +29,6 @@ export default function App(){
  {selected&&<div className="evidence"><button className="close quiet" aria-label="Close evidence" onClick={()=>setSelected(null)}>×</button><h3>{selected.rule_id}</h3><p>{selected.explanation}</p><div className="path">{selected.path.join(' → ')||'No resolved path available'}</div><p><a href={selected.source} target="_blank" rel="noreferrer">Evidence source ↗</a> · {new Date(selected.observed_at).toLocaleString()}</p><details><summary>Recorded evidence</summary><pre>{JSON.stringify(selected.evidence,null,2)}</pre></details></div>}
  </section><section id="graph" className="panel"><div className="section-title"><div><span className="eyebrow">03 / FOLLOW THE CONNECTIONS</span><h2>Dependency explorer</h2></div><span>Click a package to filter findings</span></div>{graph&&status?<GraphView graph={graph} root={`${status.package}@${status.version}`} path={selected?.path||[]} onSelect={setNode}/>:<p>Waiting for observed nodes.</p>}{graph?.unresolved.map((u,i)=><p key={i} className="error">Unresolved: {u.name}@{u.declared_range} — {u.reason}</p>)}</section>
  </>}
+ <Monitoring name={status?.package||''} version={status?.version||''} scanID={report?scanID:''} onOpen={id=>{setScanID(id);history.replaceState(null,'',`?scan=${id}`);window.scrollTo(0,0);}}/>
  <footer>Registry-derived graphs approximate installed trees. Unknown evidence is never zero risk.</footer></main></div>;
 }

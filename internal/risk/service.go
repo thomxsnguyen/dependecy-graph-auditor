@@ -1,0 +1,119 @@
+package risk
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"strings"
+	"time"
+
+	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/thomxsnguyen/mini-distributed-job-api/internal/scan"
+)
+
+type Service struct {
+	DB         *pgxpool.Pool
+	Repo       *scan.Repository
+	Advisories AdvisorySource
+}
+
+func (s *Service) Load(ctx context.Context, id string) (Report, error) {
+	var report Report
+	var data []byte
+	err := s.DB.QueryRow(ctx, `SELECT report FROM risk_reports WHERE scan_id=$1`, id).Scan(&data)
+	if err != nil {
+		return report, err
+	}
+	err = json.Unmarshal(data, &report)
+	return report, err
+}
+func (s *Service) Analyze(ctx context.Context, id string) (Report, error) {
+	if r, err := s.Load(ctx, id); err == nil {
+		return r, nil
+	}
+	status, err := s.Repo.Status(ctx, id)
+	if err != nil {
+		return Report{}, err
+	}
+	if status.Pending+status.Running > 0 || status.State == "queued" {
+		return Report{}, fmt.Errorf("scan traversal is pending")
+	}
+	g, err := s.Repo.Graph(ctx, id)
+	if err != nil {
+		return Report{}, err
+	}
+	now := time.Now().UTC()
+	r := Report{ScanID: id, Status: status.State, ObservedAt: now, ScoringVersion: RuleVersion, Findings: []Finding{}, Coverage: map[string]Coverage{}, Sources: map[string]json.RawMessage{}, DirectScores: map[string]float64{}, ExposureScores: map[string]float64{}}
+	m, paths := GraphMetrics(g, status)
+	r.Complexity = m
+	cov := Coverage{State: "complete", Errors: []string{}}
+	for _, n := range g.Nodes {
+		if n.Ecosystem != "npm" {
+			continue
+		}
+		cov.Expected++
+		advisories, err := s.Advisories.Query(ctx, n.Name, n.Version)
+		if err != nil {
+			cov.Errors = append(cov.Errors, key(n.Name, n.Version)+": "+err.Error())
+			continue
+		}
+		cov.Observed++
+		data, _ := json.Marshal(advisories)
+		r.Sources["osv:"+key(n.Name, n.Version)] = data
+		for _, a := range advisories {
+			path := paths[key(n.Name, n.Version)]
+			if len(path) > 64 {
+				path = append(append([]string{}, path[:63]...), "… path truncated")
+			}
+			severity := strings.ToLower(a.DatabaseSpecific.Severity)
+			if severity == "" {
+				severity = "unknown"
+			}
+			r.Findings = append(r.Findings, Finding{Package: n.Name, Version: n.Version, Dimension: "vulnerabilities", RuleID: a.ID, RuleVersion: RuleVersion, Severity: severity, Explanation: a.Summary, Source: "https://api.osv.dev/v1/query", ObservedAt: now, Evidence: a, Path: path, Direct: (status.LocalRoot && len(paths[key(n.Name, n.Version)]) == 2) || (!status.LocalRoot && n.Name == status.RootName && n.Version == status.RequestedVersion)})
+		}
+	}
+	if cov.Observed != cov.Expected || len(g.Unresolved) > 0 {
+		cov.State = "unknown"
+	}
+	r.Coverage["vulnerabilities"] = cov
+	r.Coverage["complexity"] = Coverage{Expected: 1, Observed: 1, State: "complete", Errors: []string{}}
+	if len(g.Unresolved) > 0 {
+		r.Coverage["complexity"] = Coverage{Expected: 1, Observed: 0, State: "unknown", Errors: []string{"unresolved dependencies make graph metrics lower bounds"}}
+	}
+	if cov.State != "complete" && r.Status == "completed" {
+		r.Status = "partial"
+	}
+	if err = s.save(ctx, r); err != nil {
+		return Report{}, err
+	}
+	return s.Load(ctx, id)
+}
+func (s *Service) save(ctx context.Context, r Report) error {
+	tx, err := s.DB.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback(ctx)
+	data, err := json.Marshal(r)
+	if err != nil {
+		return err
+	}
+	tag, err := tx.Exec(ctx, `INSERT INTO risk_reports(scan_id,report,observed_at) VALUES($1,$2::jsonb,$3) ON CONFLICT DO NOTHING`, r.ScanID, string(data), r.ObservedAt)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() == 0 {
+		return nil
+	}
+	for _, f := range r.Findings {
+		data, err = json.Marshal(f)
+		if err != nil {
+			return err
+		}
+		_, err = tx.Exec(ctx, `INSERT INTO risk_findings(scan_id,package_name,package_version,dimension,rule_id,evidence) VALUES($1,$2,$3,$4,$5,$6::jsonb) ON CONFLICT DO NOTHING`, r.ScanID, f.Package, f.Version, f.Dimension, f.RuleID, string(data))
+		if err != nil {
+			return err
+		}
+	}
+	return tx.Commit(ctx)
+}

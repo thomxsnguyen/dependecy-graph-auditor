@@ -12,6 +12,10 @@ The command creates a uniquely named benchmark schema, applies migrations, launc
 independent copies of the compiled executable, then removes its own schema. It
 does not modify existing scans. The database role needs schema creation privileges.
 
+These measurements describe the M7 implementation before the public deployment
+limits/retries were added. Rerun the harness for current-version performance;
+the historical figures are not a current public-service throughput promise.
+
 ## Recorded run
 
 Timestamp: `2026-11-30T19:31:37.540721Z`. Go `go1.26.6`, darwin/arm64,

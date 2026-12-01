@@ -16,6 +16,23 @@ shown independently. Registry-derived graphs approximate installed trees; only
 npm `dependencies` are traversed transitively. Peer/optional resolution and
 `package-lock.json` ingestion remain out of scope. No package code is executed.
 
+## Deploy publicly without a password
+
+If you do not have a host/domain yet, follow [first cloud setup](docs/hosting-setup.md).
+Use the isolated production stack and your public hostname:
+
+```sh
+./deploy/setup.sh demo.yourdomain.com
+./deploy/manage.sh up
+```
+
+This configures the HTTPS gateway, private database/API networking, generated
+credentials, automatic migrations, worker health checks, restart policies and
+anonymous-use limits. Visitors can run analyses without accounts; operator-only
+queue/watch controls are unavailable publicly. See the [deployment guide](docs/deployment.md)
+for DNS, updates, backups and a local production-stack check. A real host/domain
+is required to put it online; repository preparation alone does not publish it.
+
 ## Local setup
 
 Requires Go **1.26.6+**, PostgreSQL 16+, Docker Compose, and Node **26+** with npm

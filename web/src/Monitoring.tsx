@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
-import { get, Report, Finding } from "./types";
+import { get, Report } from "./types";
+import { CompareReports } from "./CompareReports";
 type Watch = {
   id: string;
   package: string;
@@ -21,11 +22,6 @@ type Metrics = {
   completed_per_second: number;
   duplicate_fetches_avoided: number;
 };
-type Comparison = {
-  left: Report;
-  right: Report;
-  changes: { added: Finding[]; removed: Finding[] | null; changed: Finding[] };
-};
 export function Monitoring({
   name,
   version,
@@ -43,7 +39,6 @@ export function Monitoring({
     [error, setError] = useState(""),
     [interval, setIntervalValue] = useState("86400"),
     [right, setRight] = useState(""),
-    [comparison, setComparison] = useState<Comparison | null>(null),
     [message, setMessage] = useState("");
   const refresh = async () => {
     const [w, m, h] = await Promise.all([
@@ -113,19 +108,6 @@ export function Monitoring({
     try {
       await get(`/watchlist/${id}`, { method: "DELETE" });
       await refresh();
-    } catch (e) {
-      setError((e as Error).message);
-    }
-  };
-  const compare = async (e: React.FormEvent) => {
-    e.preventDefault();
-    try {
-      setComparison(
-        await get<Comparison>(
-          `/compare?left=${encodeURIComponent(scanID)}&right=${encodeURIComponent(right)}`,
-        ),
-      );
-      setError("");
     } catch (e) {
       setError((e as Error).message);
     }
@@ -235,77 +217,7 @@ export function Monitoring({
           </div>
         )}
       </section>
-      {scanID && (
-        <section className="panel">
-          <div className="section-title">
-            <div>
-              <span className="eyebrow">05 / COMPARE EVIDENCE</span>
-              <h2>Compare two reports</h2>
-            </div>
-            <span>Current scan is the left report</span>
-          </div>
-          <form className="compare-form" onSubmit={compare}>
-            <input
-              aria-label="Comparison scan ID"
-              required
-              placeholder="Another completed scan ID"
-              value={right}
-              onChange={(e) => setRight(e.target.value)}
-            />
-            <button className="quiet">Compare reports ↗</button>
-          </form>
-          {comparison && (
-            <>
-              <div className="comparison">
-                {[comparison.left, comparison.right].map((r, i) => (
-                  <article key={i}>
-                    <span>{i === 0 ? "CURRENT" : "COMPARISON"}</span>
-                    <h3>
-                      {r.package ? `${r.package}@${r.version}` : r.scan_id}
-                    </h3>
-                    <strong>
-                      {r.aggregate == null
-                        ? "Unknown"
-                        : `${r.aggregate.toFixed(1)} / 100`}
-                    </strong>
-                    <small>
-                      {r.status} · {new Date(r.observed_at).toLocaleString()}
-                    </small>
-                    <p>
-                      {r.complexity.unique_packages} unique package versions
-                    </p>
-                    <details>
-                      <summary>Direct versus transitive scores</summary>
-                      <pre>
-                        {JSON.stringify(
-                          {
-                            direct: r.direct_scores,
-                            exposure: r.exposure_scores,
-                          },
-                          null,
-                          2,
-                        )}
-                      </pre>
-                    </details>
-                  </article>
-                ))}
-              </div>
-              <p>
-                {comparison.changes.added.length} added ·{" "}
-                {comparison.changes.changed.length} changed ·{" "}
-                {comparison.changes.removed === null
-                  ? "Removal assessment unavailable"
-                  : `${comparison.changes.removed.length} removed`}{" "}
-                findings
-              </p>
-              <details>
-                <summary>Finding changes</summary>
-                <pre>{JSON.stringify(comparison.changes, null, 2)}</pre>
-              </details>
-            </>
-          )}
-        </section>
-      )}
+      <CompareReports scanID={scanID} initialRight={right} />
       <section className="panel">
         <div className="section-title">
           <div>

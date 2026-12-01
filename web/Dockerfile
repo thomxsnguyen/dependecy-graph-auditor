@@ -1,5 +1,7 @@
 FROM node:26-alpine AS build
 WORKDIR /app
+ARG PUBLIC_DEMO=false
+ENV VITE_PUBLIC_DEMO=$PUBLIC_DEMO
 COPY package.json package-lock.json ./
 RUN npm ci
 COPY . .

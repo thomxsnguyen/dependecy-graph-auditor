@@ -4,3 +4,9 @@ web/node_modules
 web/dist
 **/*_test.go
 *-audit.md
+.deploy
+.env.*
+bin
+output
+tmp
+.DS_Store

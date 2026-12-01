@@ -1,6 +1,8 @@
 import { useEffect, useState } from "react";
 import { Finding, Graph, Report, Status, get } from "./types";
 import { GraphView } from "./GraphView";
+import { publicDemo } from "./config";
+import { CompareReports } from "./CompareReports";
 import { Monitoring } from "./Monitoring";
 import "./style.css";
 const labels: Record<string, string> = {
@@ -104,11 +106,15 @@ export default function App() {
         <a className="nav" href="#graph">
           ⌘ Dependency graph
         </a>
-        <a className="nav" href="#monitoring">
-          ◷ Monitoring & history
+        {!publicDemo() && (
+          <a className="nav" href="#monitoring">
+            ◷ Monitoring & history
+          </a>
+        )}
+        <a className="nav" href="/operations">
+          Job operations ↗
         </a>
-        <a className="nav" href="/operations">Job operations ↗</a>
- <div className="aside-note">
+        <div className="aside-note">
           <span className="dot" /> npm ecosystem
           <br />
           <small>Evidence, before assumptions.</small>
@@ -155,6 +161,27 @@ export default function App() {
             {busy ? "Submitting…" : "Analyze package ↗"}
           </button>
         </form>
+        <p className="notice">
+          Try a real package:{" "}
+          <button
+            type="button"
+            className="quiet"
+            onClick={() => {
+              setName("express");
+              setVersion("4.18.2");
+            }}
+          >
+            Use express@4.18.2
+          </button>{" "}
+          Then select Analyze package.
+        </p>
+        {publicDemo() && (
+          <p className="notice">
+            Public demo: run on-demand analyses and compare reports. Results are
+            shared; recurring monitoring and queue controls are reserved for the
+            operator.
+          </p>
+        )}
         {error && (
           <p role="alert" className="error">
             {error}
@@ -286,12 +313,25 @@ export default function App() {
                           {coverage?.observed ?? 0}/{coverage?.expected ?? 0}{" "}
                           observations · {coverage?.state || "unknown"}
                         </p>
-                        {coverage?.errors.map((error, i) => (
-                          <details key={i}>
-                            <summary>Source unavailable</summary>
-                            <small>{error}</small>
+                        {!!coverage?.errors.length && (
+                          <details>
+                            <summary>
+                              {coverage.errors.length} coverage notes
+                            </summary>
+                            <ul>
+                              {coverage.errors.slice(0, 50).map((error, i) => (
+                                <li key={i}>
+                                  <small>{error}</small>
+                                </li>
+                              ))}
+                            </ul>
+                            {coverage.errors.length > 50 && (
+                              <small>
+                                Additional notes are retained in the report.
+                              </small>
+                            )}
                           </details>
-                        ))}
+                        )}
                       </article>
                     );
                   })}
@@ -423,16 +463,22 @@ export default function App() {
             </section>
           </>
         )}
-        <Monitoring
-          name={status?.package || ""}
-          version={status?.version || ""}
-          scanID={report ? scanID : ""}
-          onOpen={(id) => {
-            setScanID(id);
-            history.replaceState(null, "", `?scan=${id}`);
-            window.scrollTo(0, 0);
-          }}
-        />
+        {publicDemo() ? (
+          <CompareReports scanID={report ? scanID : ""} />
+        ) : (
+          <>
+            <Monitoring
+              name={status?.package || ""}
+              version={status?.version || ""}
+              scanID={report ? scanID : ""}
+              onOpen={(id) => {
+                setScanID(id);
+                history.replaceState(null, "", `?scan=${id}`);
+                window.scrollTo(0, 0);
+              }}
+            />
+          </>
+        )}
         <footer>
           Registry-derived graphs approximate installed trees. Unknown evidence
           is never zero risk.

@@ -24,3 +24,9 @@ web/test-results/
 web/playwright-report/
 
 .DS_Store
+
+# Host-local deployment secrets, configuration and backups
+/.deploy/
+*.tsbuildinfo
+
+__pycache__/

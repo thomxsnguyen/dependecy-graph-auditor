@@ -10,6 +10,7 @@ import (
 	"github.com/thomxsnguyen/mini-distributed-job-api/internal/fixtures"
 	"github.com/thomxsnguyen/mini-distributed-job-api/internal/monitor"
 	"github.com/thomxsnguyen/mini-distributed-job-api/internal/risk"
+	"github.com/thomxsnguyen/mini-distributed-job-api/internal/runtimeconfig"
 	"github.com/thomxsnguyen/mini-distributed-job-api/internal/scan"
 	"os"
 	"strconv"
@@ -35,6 +36,13 @@ func New(db *pgxpool.Pool) (*engine.Engine, error) {
 		return nil, errors.New("invalid risk rule thresholds")
 	}
 	repo := scan.NewRepository(db)
+	if os.Getenv("PUBLIC_DEMO") == "true" {
+		limit, err := runtimeconfig.PositiveInt("MAX_JOBS_PER_SCAN", 1000)
+		if err != nil {
+			return nil, err
+		}
+		repo.MaxJobs = limit
+	}
 	rs := &risk.Service{DB: db, Repo: repo, Advisories: risk.NewOSV(), Signals: risk.Signals{Source: risk.NewNPMHistory(), Rules: rules}}
 	var registry auditor.RegistryClient = auditor.NewNpmClient()
 	if os.Getenv("DATA_MODE") == "fixture" {
@@ -51,5 +59,5 @@ func New(db *pgxpool.Pool) (*engine.Engine, error) {
 		rs.Signals = risk.Signals{Source: fixtures.History{Revision: revision}, Rules: rules}
 	}
 	mon := &monitor.Service{DB: db, Repo: repo, Risk: rs}
-	return &engine.Engine{DB: db, Repo: repo, Risk: rs, Monitor: mon, Registry: registry, Options: scan.RunOptions{Workers: workers}}, nil
+	return &engine.Engine{DB: db, Repo: repo, Risk: rs, Monitor: mon, Registry: registry, Options: scan.RunOptions{Workers: workers, MaxDuration: 5 * time.Minute}}, nil
 }

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/thomxsnguyen/mini-distributed-job-api/internal/sourcehttp"
 	"io"
 	"math"
 	"net/http"
@@ -41,7 +42,7 @@ func (n *NPMHistory) History(ctx context.Context, name string) (History, error) 
 		return h, err
 	}
 	req.Header.Set("Accept", "application/json")
-	resp, err := n.Client.Do(req)
+	resp, err := sourcehttp.Do(ctx, n.Client, req)
 	if err != nil {
 		return h, err
 	}

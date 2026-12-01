@@ -19,8 +19,9 @@ import (
 const maxJobRequestBytes = 64 << 10
 
 type JobAPI struct {
-	store job.ServiceStore
-	ready func(context.Context) error
+	PublicDemo bool
+	store      job.ServiceStore
+	ready      func(context.Context) error
 }
 
 func NewJobAPI(store job.ServiceStore, ready func(context.Context) error) *JobAPI {
@@ -131,6 +132,19 @@ func (api *JobAPI) submit(writer http.ResponseWriter, request *http.Request) {
 	if err := validateSubmission(input); err != nil {
 		writeAPIError(writer, http.StatusBadRequest, "invalid_job", err.Error())
 		return
+	}
+	if api.PublicDemo {
+		if input.Type == "demo" {
+			writeAPIError(writer, 403, "operator_only", "Controlled failure jobs are not available on the public demo.")
+			return
+		}
+		if input.MaxAttempts == 0 {
+			input.MaxAttempts = 3
+		}
+		if input.MaxAttempts > 3 {
+			writeAPIError(writer, 400, "invalid_job", "Public analyses allow at most three attempts.")
+			return
+		}
 	}
 	idempotencyKey := strings.TrimSpace(request.Header.Get("Idempotency-Key"))
 	if len(idempotencyKey) > 128 {

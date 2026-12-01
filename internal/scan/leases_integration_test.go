@@ -75,3 +75,46 @@ func TestHeartbeatKeepsSlowWorkOwned(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestTraversalBudgetFencesWorkAndRetainsPartialGraph(t *testing.T) {
+	r, _, _ := testDB(t)
+	ctx := context.Background()
+	id := create(t, r, Request{Name: "p", Version: "1.0.0"})
+	j, found, err := r.claim(ctx, id)
+	if err != nil || !found {
+		t.Fatal(err)
+	}
+	if _, err = r.pool.Exec(ctx, `UPDATE scans SET started_at=clock_timestamp()-interval '10 minutes' WHERE id=$1`, id); err != nil {
+		t.Fatal(err)
+	}
+	if err = r.expire(ctx, id, time.Minute); err != nil {
+		t.Fatal(err)
+	}
+	if err = r.commit(ctx, id, j, Payload{Name: "p", Version: "1.0.0"}, &auditor.PackageMetadata{Name: "p", Version: "1.0.0"}); !errors.Is(err, ErrLeaseLost) {
+		t.Fatalf("expired traversal committed: %v", err)
+	}
+	status, err := r.Refresh(ctx, id)
+	if err != nil || status.State != "failed" {
+		t.Fatalf("%+v %v", status, err)
+	}
+	graph, err := r.Graph(ctx, id)
+	if err != nil || len(graph.Unresolved) != 1 {
+		t.Fatalf("unresolved=%d err=%v", len(graph.Unresolved), err)
+	}
+}
+func TestWorkBudgetDoesNotRetryForever(t *testing.T) {
+	r, _, _ := testDB(t)
+	r.MaxJobs = 1
+	ctx := context.Background()
+	id := create(t, r, Request{Name: "p", Version: "1.0.0"})
+	reg := registryFunc(func(context.Context, string, string) (*auditor.PackageMetadata, error) {
+		return &auditor.PackageMetadata{Name: "p", Version: "1.0.0", Dependencies: map[string]string{"child": "1.0.0"}}, nil
+	})
+	if err := r.Run(ctx, id, reg, RunOptions{Workers: 1}); err != nil {
+		t.Fatal(err)
+	}
+	s, _ := r.Status(ctx, id)
+	if s.DeadLettered != 1 || s.Pending+s.Running != 0 {
+		t.Fatal(s)
+	}
+}

@@ -21,7 +21,8 @@ var ErrJobExists = errors.New("job already exists")
 
 // Store persists queue and DLQ state in Postgres.
 type Store struct {
-	pool *pgxpool.Pool
+	pool        *pgxpool.Pool
+	MaxRootJobs int
 }
 
 var _ storecontract.Store = (*Store)(nil)

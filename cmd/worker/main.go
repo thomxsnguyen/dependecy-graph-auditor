@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"fmt"
 	"log"
 	"os"
 	"os/signal"
@@ -18,14 +19,21 @@ import (
 	"github.com/thomxsnguyen/mini-distributed-job-api/internal/handlers"
 	"github.com/thomxsnguyen/mini-distributed-job-api/internal/job"
 	"github.com/thomxsnguyen/mini-distributed-job-api/internal/pypi"
+	"github.com/thomxsnguyen/mini-distributed-job-api/internal/runtimeconfig"
 	storepg "github.com/thomxsnguyen/mini-distributed-job-api/internal/store/postgres"
 	"github.com/thomxsnguyen/mini-distributed-job-api/internal/worker"
 )
 
 func main() {
-	databaseURL := os.Getenv("DATABASE_URL")
-	if databaseURL == "" {
-		log.Fatal("DATABASE_URL is required")
+	if len(os.Args) > 1 && os.Args[1] == "--healthcheck" {
+		if err := healthcheck(); err != nil {
+			os.Exit(1)
+		}
+		return
+	}
+	databaseURL, err := runtimeconfig.DatabaseURL()
+	if err != nil {
+		log.Fatal(err)
 	}
 	pool, err := pgxpool.New(context.Background(), databaseURL)
 	if err != nil {
@@ -44,6 +52,13 @@ func main() {
 		}
 	}
 	store := storepg.New(pool)
+	if os.Getenv("PUBLIC_DEMO") == "true" {
+		limit, err := runtimeconfig.PositiveInt("MAX_JOBS_PER_SCAN", 1000)
+		if err != nil {
+			log.Fatal(err)
+		}
+		store.MaxRootJobs = limit
+	}
 	githubClient := &githubsource.GitHubClient{Token: os.Getenv("GITHUB_TOKEN")}
 	handlers := map[string]job.ServiceHandler{
 		"demo":                   worker.DemoHandler{},
@@ -98,4 +113,27 @@ func mustPythonTarget() pypi.Target {
 		panic(err)
 	}
 	return target
+}
+
+func healthcheck() error {
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	connection, err := runtimeconfig.DatabaseURL()
+	if err != nil {
+		return err
+	}
+	pool, err := pgxpool.New(ctx, connection)
+	if err != nil {
+		return err
+	}
+	defer pool.Close()
+	var healthy bool
+	err = pool.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM workers WHERE id=$1 AND heartbeat_at>clock_timestamp()-interval '30 seconds')`, os.Getenv("WORKER_ID")).Scan(&healthy)
+	if err != nil {
+		return err
+	}
+	if !healthy {
+		return fmt.Errorf("worker heartbeat is stale")
+	}
+	return nil
 }

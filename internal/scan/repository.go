@@ -19,7 +19,10 @@ const jobType = "scan_package"
 
 var npmName = regexp.MustCompile(`^(?:@[a-z0-9][a-z0-9._-]*/)?[a-z0-9][a-z0-9._-]*$`)
 
-type Repository struct{ pool *pgxpool.Pool }
+type Repository struct {
+	pool    *pgxpool.Pool
+	MaxJobs int
+}
 
 func NewRepository(pool *pgxpool.Pool) *Repository { return &Repository{pool: pool} }
 
@@ -49,7 +52,8 @@ func (r *Repository) CreateTx(ctx context.Context, tx pgx.Tx, req Request) (stri
 	}
 	id := job.NewJobID()
 	var err error
-	config := `{"resolver":"npm-registry-v1","installed_tree":false,"execution":"leased"}`
+	configBytes, _ := json.Marshal(map[string]any{"resolver": "npm-registry-v1", "installed_tree": false, "execution": "leased", "max_jobs": r.MaxJobs})
+	config := string(configBytes)
 	_, err = tx.Exec(ctx, `INSERT INTO scans(id,root_name,requested_version,local_root,configuration) VALUES($1,$2,$3,$4,$5::jsonb)`, id, req.Name, req.Version, req.Local, config)
 	if err != nil {
 		return "", err
@@ -80,6 +84,19 @@ func insertWork(ctx context.Context, tx pgx.Tx, scanID string, p Payload) error 
 	if err != nil {
 		return err
 	}
+	var maxJobs, count int
+	if err = tx.QueryRow(ctx, `SELECT COALESCE((configuration->>'max_jobs')::int,0),(SELECT count(*) FROM jobs WHERE scan_id=$1) FROM scans WHERE id=$1`, scanID).Scan(&maxJobs, &count); err != nil {
+		return err
+	}
+	if maxJobs > 0 && count >= maxJobs {
+		var exists bool
+		if err = tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM jobs WHERE scan_id=$1 AND dedup_key=$2)`, scanID, string(data)).Scan(&exists); err != nil {
+			return err
+		}
+		if !exists {
+			return ErrWorkLimit
+		}
+	}
 	id := job.NewJobID()
 	_, err = tx.Exec(ctx, `INSERT INTO jobs(id,type,payload,scan_id,dedup_key,max_attempts,root_job_id,internal) VALUES($1,$2,$3::jsonb,$4,$5,$6,$1,true) ON CONFLICT DO NOTHING`, id, jobType, string(data), scanID, string(data), job.DefaultMaxAttempts)
 	return err
@@ -88,6 +105,7 @@ func insertWork(ctx context.Context, tx pgx.Tx, scanID string, p Payload) error 
 // claim is called only by an available worker. No startup prefetch or recursive
 // channel sends can consume dispatch capacity.
 var ErrLeaseLost = errors.New("scan job lease lost")
+var ErrWorkLimit = errors.New("scan work limit exceeded; submit a smaller dependency tree")
 
 func (r *Repository) claim(ctx context.Context, scanID string) (job.Job, bool, error) {
 	return r.claimWithLease(ctx, scanID, 30*time.Second)

@@ -4,15 +4,19 @@ import (
 	"context"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/thomxsnguyen/mini-distributed-job-api/db"
+	"github.com/thomxsnguyen/mini-distributed-job-api/internal/runtimeconfig"
 	"log"
-	"os"
 	"time"
 )
 
 func main() {
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	defer cancel()
-	pool, err := pgxpool.New(ctx, os.Getenv("DATABASE_URL"))
+	connection, err := runtimeconfig.DatabaseURL()
+	if err != nil {
+		log.Fatal(err)
+	}
+	pool, err := pgxpool.New(ctx, connection)
 	if err != nil {
 		log.Fatal(err)
 	}

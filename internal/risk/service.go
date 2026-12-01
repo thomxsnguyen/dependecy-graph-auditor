@@ -15,11 +15,13 @@ import (
 )
 
 type Service struct {
-	DB         *pgxpool.Pool
-	Repo       *scan.Repository
-	Advisories AdvisorySource
-	Signals    Evaluator
-	Dataset    string
+	Concurrency int
+	Timeout     time.Duration
+	DB          *pgxpool.Pool
+	Repo        *scan.Repository
+	Advisories  AdvisorySource
+	Signals     Evaluator
+	Dataset     string
 }
 
 func (s *Service) Load(ctx context.Context, id string) (Report, error) {
@@ -63,19 +65,15 @@ func (s *Service) Analyze(ctx context.Context, id string) (Report, error) {
 		}
 	}
 
+	observations := s.collect(ctx, g.Nodes, now)
 	cov := Coverage{State: "complete", Errors: []string{}}
 	for _, n := range g.Nodes {
 		if n.Ecosystem != "npm" {
 			continue
 		}
 		cov.Expected++
-		var advisories []Advisory
-		var err error
-		if s.Advisories == nil {
-			err = errors.New("advisory source not configured")
-		} else {
-			advisories, err = s.Advisories.Query(ctx, n.Name, n.Version)
-		}
+		advisories := observations[key(n.Name, n.Version)].advisories
+		err := observations[key(n.Name, n.Version)].advisoryError
 		if err != nil {
 			cov.Errors = append(cov.Errors, key(n.Name, n.Version)+": "+err.Error())
 			continue
@@ -118,13 +116,8 @@ func (s *Service) Analyze(ctx context.Context, id string) (Report, error) {
 			c.Expected++
 			r.Coverage[dim] = c
 		}
-		var evaluation Evaluation
-		var sourceErr error
-		if s.Signals == nil {
-			sourceErr = errors.New("npm history evaluator not configured")
-		} else {
-			evaluation, sourceErr = s.Signals.Evaluate(ctx, n, now)
-		}
+		evaluation := observations[key(n.Name, n.Version)].signals
+		sourceErr := observations[key(n.Name, n.Version)].signalError
 		for _, dim := range []string{"maintenance", "release_anomalies"} {
 			c := r.Coverage[dim]
 			if sourceErr != nil {

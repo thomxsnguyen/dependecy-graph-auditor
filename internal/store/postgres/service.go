@@ -445,6 +445,18 @@ func (s *Store) Complete(ctx context.Context, value job.Job, result job.HandlerR
 		return err
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
+	if s.MaxRootJobs > 0 && len(result.Children) > 0 {
+		if _, err = tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtext($1),713025)`, value.RootJobID); err != nil {
+			return err
+		}
+		var count int
+		if err = tx.QueryRow(ctx, `SELECT count(*) FROM jobs WHERE root_job_id=$1`, value.RootJobID).Scan(&count); err != nil {
+			return err
+		}
+		if count+len(result.Children) > s.MaxRootJobs {
+			return job.ErrWorkLimit
+		}
+	}
 	status := job.StatusCompleted
 	if len(result.Children) > 0 && value.ID == value.RootJobID {
 		status = job.StatusWaiting

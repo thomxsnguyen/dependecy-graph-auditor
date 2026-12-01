@@ -167,7 +167,11 @@ func (s *Service) process(runCtx context.Context, value job.Job) {
 		case outcome := <-response:
 			if outcome.err == nil {
 				if err := s.store.Complete(context.Background(), value, outcome.result); err != nil && !errors.Is(err, job.ErrLeaseLost) {
-					s.options.Logger.Printf("complete job %s: %v", value.ID, err)
+					if errors.Is(err, job.ErrWorkLimit) {
+						_ = s.store.Fail(context.Background(), value, job.ErrorPermanent, err.Error(), time.Time{})
+					} else {
+						s.options.Logger.Printf("complete job %s: %v", value.ID, err)
+					}
 				}
 				return
 			}

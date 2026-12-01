@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/thomxsnguyen/mini-distributed-job-api/internal/sourcehttp"
 	"io"
 	"net/http"
 	"time"
@@ -33,7 +34,7 @@ func (o *OSV) Query(ctx context.Context, name, version string) ([]Advisory, erro
 			return nil, err
 		}
 		req.Header.Set("Content-Type", "application/json")
-		resp, err := o.Client.Do(req)
+		resp, err := sourcehttp.Do(ctx, o.Client, req)
 		if err != nil {
 			return nil, err
 		}

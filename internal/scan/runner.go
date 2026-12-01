@@ -23,6 +23,7 @@ type RunStats struct {
 	CommitCount       atomic.Int64
 }
 type RunOptions struct {
+	MaxDuration     time.Duration
 	Stats           *RunStats
 	Workers         int
 	PollInterval    time.Duration
@@ -81,6 +82,28 @@ func (r *Repository) Run(ctx context.Context, id string, registry auditor.Regist
 		case <-drainDone:
 		}
 	}()
+	if opts.MaxDuration > 0 {
+		if err := r.expire(ctx, id, opts.MaxDuration); err != nil {
+			return err
+		}
+		go func() {
+			ticker := time.NewTicker(time.Second)
+			defer ticker.Stop()
+			for {
+				select {
+				case <-drainDone:
+					return
+				case <-ticker.C:
+					check, cancel := context.WithTimeout(workCtx, 3*time.Second)
+					err := r.expire(check, id, opts.MaxDuration)
+					cancel()
+					if err != nil && workCtx.Err() == nil {
+						slog.Warn("scan budget check failed", "scan_id", id, "error", err)
+					}
+				}
+			}
+		}()
+	}
 	handler := &crawlHandler{repo: r, scanID: id, registry: registry, stats: opts.Stats}
 	var wg sync.WaitGroup
 	errCh := make(chan error, opts.Workers)
@@ -132,6 +155,9 @@ func (r *Repository) Run(ctx context.Context, id string, registry auditor.Regist
 					// represented as unresolved with the original parsing error.
 					_ = json.Unmarshal(j.Payload, &p)
 					delay := opts.Backoff(j.Attempts + 1)
+					if errors.Is(err, ErrWorkLimit) {
+						j.Attempts = j.MaxAttempts - 1
+					}
 					var sourceError *auditor.RegistryHTTPError
 					if errors.As(err, &sourceError) && sourceError.RetryAfter > delay {
 						delay = sourceError.RetryAfter

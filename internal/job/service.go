@@ -16,6 +16,7 @@ const (
 )
 
 var (
+	ErrWorkLimit           = errors.New("repository work limit exceeded; try a smaller repository")
 	ErrNotFound            = errors.New("job not found")
 	ErrConflict            = errors.New("job state conflict")
 	ErrIdempotencyConflict = errors.New("idempotency key reused with different input")

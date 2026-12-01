@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"github.com/thomxsnguyen/mini-distributed-job-api/internal/sourcehttp"
 	"net/http"
 	"strconv"
 
@@ -164,7 +165,7 @@ func (c *NpmClient) fetchAllVersions(ctx context.Context, name string) ([]string
 	// Ask npm for a compact registry response — dramatically smaller than the full doc.
 	req.Header.Set("Accept", "application/vnd.npm.install-v1+json")
 
-	resp, err := c.http.Do(req)
+	resp, err := sourcehttp.Do(ctx, c.http, req)
 	if err != nil {
 		return nil, fmt.Errorf("npm: GET %s: %w", url, err)
 	}
@@ -199,7 +200,7 @@ func (c *NpmClient) fetchVersionMeta(ctx context.Context, name, version string) 
 	}
 	req.Header.Set("Accept", "application/json")
 
-	resp, err := c.http.Do(req)
+	resp, err := sourcehttp.Do(ctx, c.http, req)
 	if err != nil {
 		return nil, fmt.Errorf("npm: GET %s: %w", url, err)
 	}

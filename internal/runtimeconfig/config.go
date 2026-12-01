@@ -28,7 +28,7 @@ func DatabaseURL() (string, error) {
 	host := env("PGHOST", "postgres")
 	port := env("PGPORT", "5432")
 	connection := url.URL{Scheme: "postgres", Host: host + ":" + port, Path: "/" + env("PGDATABASE", "riskengine"), User: url.UserPassword(env("PGUSER", "riskengine"), strings.TrimSpace(string(password)))}
-	query := url.Values{"sslmode": {env("PGSSLMODE", "disable")}, "connect_timeout": {"5"}}
+	query := url.Values{"sslmode": {env("PGSSLMODE", "disable")}, "connect_timeout": {"5"}, "statement_timeout": {env("PGSTATEMENT_TIMEOUT", "15000")}, "lock_timeout": {"5000"}, "pool_max_conns": {"8"}}
 	connection.RawQuery = query.Encode()
 	return connection.String(), nil
 }

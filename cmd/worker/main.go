@@ -59,7 +59,7 @@ func main() {
 		}
 		store.MaxRootJobs = limit
 	}
-	githubClient := &githubsource.GitHubClient{Token: os.Getenv("GITHUB_TOKEN")}
+	githubClient := &githubsource.GitHubClient{Token: os.Getenv("GITHUB_TOKEN"), PublicOnly: os.Getenv("PUBLIC_DEMO") == "true"}
 	handlers := map[string]job.ServiceHandler{
 		"demo":                   worker.DemoHandler{},
 		"dependency_update_scan": handlers.DependencyUpdateScanHandler{GitHub: githubClient},

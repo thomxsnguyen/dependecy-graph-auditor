@@ -120,3 +120,18 @@ func TestServiceStopsClaimingAndBoundsShutdown(t *testing.T) {
 		t.Fatalf("completed=%d failed=%d", store.completed, store.failed)
 	}
 }
+
+func TestServiceBoundsHandlerTimeIndependentlyOfShutdown(t *testing.T) {
+	store := &serviceStoreStub{}
+	service := NewService(store, "deadline-worker", map[string]job.ServiceHandler{"demo": blockingHandler{}}, ServiceOptions{HandlerTimeout: 10 * time.Millisecond, HeartbeatEvery: time.Millisecond, LeaseDuration: time.Second})
+	started := time.Now()
+	service.process(context.Background(), job.Job{ID: "bounded", Type: "demo"})
+	if time.Since(started) > time.Second {
+		t.Fatal("handler deadline did not release worker")
+	}
+	store.mu.Lock()
+	defer store.mu.Unlock()
+	if store.failed != 1 || store.completed != 0 {
+		t.Fatalf("failed=%d completed=%d", store.failed, store.completed)
+	}
+}

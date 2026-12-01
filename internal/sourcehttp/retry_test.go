@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -46,4 +47,14 @@ func TestLongQuotaWaitIsNotIgnored(t *testing.T) {
 		t.Fatal("quota wait was not retained")
 	}
 	resp.Body.Close()
+}
+
+func TestSourceResponseLimit(t *testing.T) {
+	var value map[string]any
+	if err := DecodeJSON(strings.NewReader(`{"name":"bounded"}`), 4, &value); err == nil {
+		t.Fatal("oversized source accepted")
+	}
+	if err := DecodeJSON(strings.NewReader(`{"name":"bounded"}`), 100, &value); err != nil {
+		t.Fatal(err)
+	}
 }

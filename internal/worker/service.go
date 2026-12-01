@@ -12,6 +12,7 @@ import (
 )
 
 type ServiceOptions struct {
+	HandlerTimeout   time.Duration
 	Concurrency      int
 	PollInterval     time.Duration
 	LeaseDuration    time.Duration
@@ -29,6 +30,9 @@ type Service struct {
 }
 
 func NewService(store job.ServiceStore, workerID string, handlers map[string]job.ServiceHandler, options ServiceOptions) *Service {
+	if options.HandlerTimeout <= 0 {
+		options.HandlerTimeout = 2 * time.Minute
+	}
 	if options.Concurrency <= 0 {
 		options.Concurrency = 10
 	}
@@ -136,7 +140,7 @@ func (s *Service) process(runCtx context.Context, value job.Job) {
 			"unsupported job type", time.Time{})
 		return
 	}
-	handlerCtx, cancel := context.WithCancel(context.Background())
+	handlerCtx, cancel := context.WithTimeout(context.Background(), s.options.HandlerTimeout)
 	defer cancel()
 	response := make(chan handlerResponse, 1)
 	go func() {
@@ -160,6 +164,9 @@ func (s *Service) process(runCtx context.Context, value job.Job) {
 				shutdown = shutdownTimer.C
 				runCtx = context.Background()
 			}
+		case <-handlerCtx.Done():
+			_ = s.store.Fail(context.Background(), value, job.ErrorPermanent, "analysis time budget exceeded; try a smaller repository", time.Time{})
+			return
 		case <-shutdown:
 			cancel()
 			_ = s.store.Fail(context.Background(), value, job.ErrorTransient, "worker shutdown interrupted job", time.Now())

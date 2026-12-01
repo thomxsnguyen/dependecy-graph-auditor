@@ -4,6 +4,7 @@ package postgres_test
 
 import (
 	"context"
+	"errors"
 	"testing"
 	"time"
 
@@ -56,5 +57,32 @@ func TestRiskAndServiceQueuesCoexist(t *testing.T) {
 	page, err = store.List(ctx, job.ListFilter{})
 	if err != nil || len(page.Jobs) != 1 || page.Jobs[0].ID != value.ID {
 		t.Fatalf("mixed job listing: %+v %v", page, err)
+	}
+}
+
+func TestRepositoryJobBudgetRollsBackExpansion(t *testing.T) {
+	db := setupIntegrationDB(t)
+	ctx := context.Background()
+	store := storepg.New(db.pool)
+	store.MaxRootJobs = 1
+	_, _, err := store.Submit(ctx, job.Submission{Type: "dependency_audit", Payload: []byte(`{}`)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	claimed, found, err := store.Claim(ctx, "budget-worker", time.Minute)
+	if err != nil || !found {
+		t.Fatal(err)
+	}
+	err = store.Complete(ctx, claimed, job.HandlerResult{Children: []job.Submission{{Type: "audit_npm_package", Payload: []byte(`{"name":"child","version":"1.0.0"}`)}}})
+	if !errors.Is(err, job.ErrWorkLimit) {
+		t.Fatalf("expansion budget: %v", err)
+	}
+	detail, err := store.Get(ctx, claimed.ID)
+	if err != nil || detail.Job.Status != job.StatusRunning {
+		t.Fatalf("partial completion leaked: %+v %v", detail, err)
+	}
+	var count int
+	if err = db.pool.QueryRow(ctx, `SELECT count(*) FROM jobs`).Scan(&count); err != nil || count != 1 {
+		t.Fatalf("children persisted: %d %v", count, err)
 	}
 }

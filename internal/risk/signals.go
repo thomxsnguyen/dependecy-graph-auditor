@@ -2,11 +2,9 @@ package risk
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"github.com/thomxsnguyen/mini-distributed-job-api/internal/sourcehttp"
-	"io"
 	"math"
 	"net/http"
 	"net/url"
@@ -50,7 +48,7 @@ func (n *NPMHistory) History(ctx context.Context, name string) (History, error) 
 	if resp.StatusCode != 200 {
 		return h, fmt.Errorf("npm history HTTP %d", resp.StatusCode)
 	}
-	if err = json.NewDecoder(io.LimitReader(resp.Body, 64<<20)).Decode(&h); err != nil {
+	if err = sourcehttp.DecodeJSON(resp.Body, 16<<20, &h); err != nil {
 		return h, err
 	}
 	if h.Versions == nil || h.Time == nil {

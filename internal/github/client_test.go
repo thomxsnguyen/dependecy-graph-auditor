@@ -169,3 +169,31 @@ func TestFetchManifestHonorsContext(t *testing.T) {
 		t.Fatalf("error: got %v, want deadline", err)
 	}
 }
+
+func TestPublicWorkerRejectsPrivateAndUnknownVisibility(t *testing.T) {
+	for _, visibility := range []string{`{"private":true}`, `{}`, `{"private":false}`} {
+		t.Run(visibility, func(t *testing.T) {
+			contents := 0
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == "/repos/owner/repo" {
+					w.Write([]byte(visibility))
+					return
+				}
+				contents++
+				w.Write([]byte(`{"name":"public"}`))
+			}))
+			defer server.Close()
+			client := githubsource.GitHubClient{BaseURL: server.URL, HTTPClient: server.Client(), PublicOnly: true, Token: "test-token"}
+			_, err := client.FetchManifest(context.Background(), githubsource.Repository{Owner: "owner", Name: "repo"}, "package.json", "main")
+			if visibility == `{"private":false}` {
+				if err != nil || contents != 1 {
+					t.Fatalf("public fetch failed: %v", err)
+				}
+			} else {
+				if err == nil || contents != 0 {
+					t.Fatal("private or unverified contents were fetched")
+				}
+			}
+		})
+	}
+}

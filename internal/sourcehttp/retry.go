@@ -24,7 +24,7 @@ func Do(ctx context.Context, client *http.Client, request *http.Request) (*http.
 		}
 		response, err = client.Do(next)
 		transient := err != nil || (response != nil && (response.StatusCode == 429 || response.StatusCode >= 500))
-		if !transient || attempt == 2 || ctx.Err() != nil {
+		if !transient || attempt == 2 || ctx.Err() != nil || (request.Body != nil && request.GetBody == nil) {
 			return response, err
 		}
 		delay := time.Duration(attempt+1) * 200 * time.Millisecond

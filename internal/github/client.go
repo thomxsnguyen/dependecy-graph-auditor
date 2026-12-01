@@ -3,6 +3,7 @@ package github
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
@@ -25,6 +26,7 @@ type Repository struct {
 
 // GitHubClient retrieves raw manifest bytes through the GitHub Contents API.
 type GitHubClient struct {
+	PublicOnly bool
 	HTTPClient *http.Client
 	BaseURL    string
 	Token      string
@@ -88,6 +90,11 @@ func (c *GitHubClient) FetchManifest(ctx context.Context, repository Repository,
 		return nil, fmt.Errorf("GitHub repository owner and name are required")
 	}
 
+	if c.PublicOnly {
+		if err := c.requirePublic(ctx, repository); err != nil {
+			return nil, err
+		}
+	}
 	baseURL := c.BaseURL
 	if baseURL == "" {
 		baseURL = defaultBaseURL
@@ -143,4 +150,49 @@ func (c *GitHubClient) FetchManifest(ctx context.Context, repository Repository,
 		return nil, fmt.Errorf("GitHub manifest exceeds the 1 MiB limit")
 	}
 	return data, nil
+}
+
+// A deployment token must not turn anonymous repository input into access to
+// private repository manifests. Unknown visibility is rejected rather than guessed.
+func (c *GitHubClient) requirePublic(ctx context.Context, repository Repository) error {
+	origin := c.BaseURL
+	if origin == "" {
+		origin = defaultBaseURL
+	}
+	endpoint, err := url.Parse(origin)
+	if err != nil {
+		return err
+	}
+	endpoint.Path = strings.TrimRight(endpoint.Path, "/") + "/repos/" + repository.Owner + "/" + repository.Name
+	req, err := http.NewRequestWithContext(ctx, "GET", endpoint.String(), nil)
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Accept", "application/vnd.github+json")
+	req.Header.Set("User-Agent", "mini-distributed-job-api")
+	if c.Token != "" {
+		req.Header.Set("Authorization", "Bearer "+c.Token)
+	}
+	client := c.HTTPClient
+	if client == nil {
+		client = &http.Client{Timeout: defaultTimeout}
+	}
+	response, err := client.Do(req)
+	if err != nil {
+		return err
+	}
+	defer response.Body.Close()
+	if response.StatusCode != 200 {
+		return fmt.Errorf("GitHub repository visibility could not be verified (status %d)", response.StatusCode)
+	}
+	var metadata struct {
+		Private *bool `json:"private"`
+	}
+	if err = json.NewDecoder(io.LimitReader(response.Body, defaultMaxBodyBytes)).Decode(&metadata); err != nil {
+		return err
+	}
+	if metadata.Private == nil || *metadata.Private {
+		return fmt.Errorf("the public demo only analyzes verified public repositories")
+	}
+	return nil
 }

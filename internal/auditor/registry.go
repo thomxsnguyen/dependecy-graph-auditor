@@ -179,7 +179,7 @@ func (c *NpmClient) fetchAllVersions(ctx context.Context, name string) ([]string
 	var doc struct {
 		Versions map[string]json.RawMessage `json:"versions"`
 	}
-	if err := json.NewDecoder(resp.Body).Decode(&doc); err != nil {
+	if err := sourcehttp.DecodeJSON(resp.Body, 16<<20, &doc); err != nil {
 		return nil, fmt.Errorf("npm: decode versions for %s: %w", name, err)
 	}
 
@@ -214,7 +214,7 @@ func (c *NpmClient) fetchVersionMeta(ctx context.Context, name, version string) 
 	}
 
 	var meta npmVersionMeta
-	if err := json.NewDecoder(resp.Body).Decode(&meta); err != nil {
+	if err := sourcehttp.DecodeJSON(resp.Body, 16<<20, &meta); err != nil {
 		return nil, fmt.Errorf("npm: decode metadata for %s@%s: %w", name, version, err)
 	}
 	return &meta, nil

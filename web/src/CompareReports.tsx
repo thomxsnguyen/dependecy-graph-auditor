@@ -41,10 +41,9 @@ export function CompareReports({
         <section className="panel">
           <div className="section-title">
             <div>
-              <span className="eyebrow">COMPARISON</span>
-              <h2>Compare two reports</h2>
+              <h2>Compare reports</h2>
             </div>
-            <span>Current scan is the left report</span>
+            <span>Compare against this scan</span>
           </div>
           <form className="compare-form" onSubmit={compare}>
             <input

@@ -6,8 +6,8 @@ afterEach(()=>{cleanup();vi.unstubAllEnvs();vi.unstubAllGlobals();});
 it('keeps public package submission visible without watch controls',()=>{
  vi.stubEnv('VITE_PUBLIC_DEMO','true');render(<App/>);
  expect(screen.getByLabelText('npm package')).toBeTruthy();
- expect(screen.queryByText('Monitoring & history')).toBeNull();
- expect(screen.queryByText('Processing health')).toBeNull();
+ expect(screen.queryByText('Monitoring')).toBeNull();
+ expect(screen.queryByText('Worker health')).toBeNull();
  expect(screen.getByText(/Public demo:/)).toBeTruthy();
 });
 it('does not offer controlled failures in public job operations',()=>{

@@ -87,12 +87,17 @@ export default function App() {
     ) || [];
   return (
     <div className="shell">
-      <aside aria-label="Workspace navigation">
+      <aside>
         <a className="brand" href="/">
-          <span>Package risk engine</span>
+          ◈{" "}
+          <span>
+            PACKAGE
+            <br />
+            RISK ENGINE
+          </span>
         </a>
         <a className="nav active" href="#analysis">
-          Analysis
+          Package analysis
         </a>
         <a className="nav" href="#findings">
           Findings
@@ -106,17 +111,21 @@ export default function App() {
           </a>
         )}
         <a className="nav" href="/operations">
-          Operations
+          Operations ↗
         </a>
+        <div className="aside-note">
+          <span className="dot" /> npm ecosystem
+
+        </div>
       </aside>
       <main id="analysis">
         <header>
           <div>
-            <span className="eyebrow">PACKAGE INTELLIGENCE</span>
-            <h1>Analyze a dependency</h1>
+            <h1>
+              Explore a dependency
+            </h1>
             <p>
-              Inspect known advisories, release signals and the dependencies
-              beneath them.
+              Check vulnerabilities, release history, and dependencies.
             </p>
           </div>
         </header>
@@ -146,7 +155,7 @@ export default function App() {
           </button>
         </form>
         <p className="notice">
-          Try a real package:{" "}
+          Try an example:{" "}
           <button
             type="button"
             className="quiet"
@@ -160,9 +169,7 @@ export default function App() {
         </p>
         {publicDemo() && (
           <p className="notice">
-            Public demo: run on-demand analyses and compare reports. Results are
-            shared; recurring monitoring and queue controls are reserved for the
-            operator.
+            Public demo: results are shared. Recurring monitoring is unavailable.
           </p>
         )}
         {error && (
@@ -172,11 +179,9 @@ export default function App() {
         )}
         {!scanID ? (
           <section className="empty">
-            <h2>Your analysis starts here</h2>
+            <h2>No analysis yet</h2>
             <p>
-              Enter an npm package and exact version to explore advisories,
-              release history, and dependencies. Reports inform your review;
-              they do not certify safety.
+              Enter a package and exact version to get started.
             </p>
           </section>
         ) : (
@@ -207,17 +212,17 @@ export default function App() {
                     : "Unknown"}
                 </strong>
                 <small>
-                  {report?.category || "Evidence incomplete or pending"}
+                  {report?.category || "Awaiting evidence"}
                 </small>
               </div>
               <div>
-                <span>UNIQUE PACKAGE VERSIONS</span>
+                <span>PACKAGE VERSIONS</span>
                 <strong>
                   {report?.complexity.unique_packages ??
                     graph?.total_nodes ??
                     "—"}
                 </strong>
-                <small>Shared dependencies counted once</small>
+                <small>Unique versions</small>
               </div>
               <div>
                 <span>CRAWL PROGRESS</span>
@@ -238,7 +243,7 @@ export default function App() {
                     : "In progress"}
                 </strong>
                 <small>
-                  {report?.scoring_version || "Awaiting persisted evidence"}
+                  {report?.scoring_version || "Awaiting report"}
                 </small>
               </div>
             </div>
@@ -251,9 +256,7 @@ export default function App() {
                   </p>
                 )}
                 <p className="notice">
-                  Scores are provisional heuristics, not calibrated
-                  probabilities. Critical advisories remain visible regardless
-                  of aggregate score.
+                  Scores are estimates. Check findings and coverage before deciding.
                 </p>
                 {report.findings.some(
                   (f) =>
@@ -261,8 +264,7 @@ export default function App() {
                     f.severity === "critical",
                 ) && (
                   <p className="error">
-                    Critical known advisories are present. Review the evidence
-                    independently of the aggregate score.
+                    Critical advisories found. Review the evidence.
                   </p>
                 )}
                 <section className="dimensions">
@@ -318,8 +320,7 @@ export default function App() {
             <section id="findings" className="panel">
               <div className="section-title">
                 <div>
-                  <span className="eyebrow">EVIDENCE</span>
-                  <h2>Evidence & findings</h2>
+                  <h2>Findings</h2>
                 </div>
                 <span>{findings.length} findings</span>
               </div>
@@ -330,7 +331,7 @@ export default function App() {
               )}
               {!report ? (
                 <p>
-                  Analysis is pending. Progress comes from durable job state.
+                  Analysis in progress.
                 </p>
               ) : findings.length === 0 ? (
                 <p>
@@ -383,8 +384,7 @@ export default function App() {
               )}
               {report?.truncated && (
                 <p className="notice">
-                  Finding output is bounded. Additional findings remain in the
-                  persisted report.
+                  Showing a limited set of findings. The saved report contains more.
                 </p>
               )}
               {selected && (
@@ -417,10 +417,9 @@ export default function App() {
             <section id="graph" className="panel">
               <div className="section-title">
                 <div>
-                  <span className="eyebrow">DEPENDENCIES</span>
-                  <h2>Dependency explorer</h2>
+                  <h2>Dependencies</h2>
                 </div>
-                <span>Click a package to filter findings</span>
+                <span>Select a package to filter findings</span>
               </div>
               {graph && status ? (
                 <GraphView
@@ -457,8 +456,7 @@ export default function App() {
           </>
         )}
         <footer>
-          Registry-derived graphs approximate installed trees. Unknown evidence
-          is never zero risk.
+          Graphs approximate installed dependencies. Missing evidence does not mean safe.
         </footer>
       </main>
     </div>

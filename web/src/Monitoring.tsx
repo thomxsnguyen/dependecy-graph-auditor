@@ -117,10 +117,8 @@ export function Monitoring({
       <section id="monitoring" className="panel">
         <div className="section-title">
           <div>
-            <span className="eyebrow">MONITORING</span>
-            <h2>Monitoring & history</h2>
+            <h2>Monitoring</h2>
           </div>
-          <span>Recurring scans use pinned versions</span>
         </div>
         {error && (
           <p role="alert" className="error">
@@ -221,10 +219,8 @@ export function Monitoring({
       <section className="panel">
         <div className="section-title">
           <div>
-            <span className="eyebrow">ENGINEERING VIEW</span>
-            <h2>Processing health</h2>
+            <h2>Worker health</h2>
           </div>
-          <span>Persisted observations · lifetime rates</span>
         </div>
         {metrics ? (
           <div className="health">

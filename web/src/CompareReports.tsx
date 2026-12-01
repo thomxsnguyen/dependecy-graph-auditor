@@ -41,7 +41,7 @@ export function CompareReports({
         <section className="panel">
           <div className="section-title">
             <div>
-              <span className="eyebrow">05 / COMPARE EVIDENCE</span>
+              <span className="eyebrow">COMPARISON</span>
               <h2>Compare two reports</h2>
             </div>
             <span>Current scan is the left report</span>

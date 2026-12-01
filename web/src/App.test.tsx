@@ -97,7 +97,7 @@ it("submits a scan and exposes persisted evidence and affected paths", async () 
   fireEvent.change(screen.getByLabelText("Exact version"), {
     target: { value: "1.0.0" },
   });
-  fireEvent.click(screen.getByRole("button", { name: "Analyze package ↗" }));
+  fireEvent.click(screen.getByRole("button", { name: "Analyze package" }));
   await screen.findByText("FIXTURE-CRITICAL");
   fireEvent.click(screen.getByRole("button", { name: "Inspect path ↗" }));
   await screen.findByText("Synthetic advisory");
@@ -144,7 +144,7 @@ it("shows server validation errors without inventing a report", async () => {
   fireEvent.change(screen.getByLabelText("Exact version"), {
     target: { value: "^1" },
   });
-  fireEvent.click(screen.getByRole("button", { name: "Analyze package ↗" }));
+  fireEvent.click(screen.getByRole("button", { name: "Analyze package" }));
   await waitFor(() =>
     expect(screen.getByRole("alert").textContent).toContain(
       "exact version required",

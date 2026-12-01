@@ -87,54 +87,38 @@ export default function App() {
     ) || [];
   return (
     <div className="shell">
-      <aside>
+      <aside aria-label="Workspace navigation">
         <a className="brand" href="/">
-          ◈{" "}
-          <span>
-            PACKAGE
-            <br />
-            RISK ENGINE
-          </span>
+          <span>Package risk engine</span>
         </a>
-        <div className="nav-label">WORKSPACE</div>
         <a className="nav active" href="#analysis">
-          ↗ Package analysis
+          Analysis
         </a>
         <a className="nav" href="#findings">
-          ≡ Evidence & findings
+          Findings
         </a>
         <a className="nav" href="#graph">
-          ⌘ Dependency graph
+          Dependencies
         </a>
         {!publicDemo() && (
           <a className="nav" href="#monitoring">
-            ◷ Monitoring & history
+            History
           </a>
         )}
         <a className="nav" href="/operations">
-          Job operations ↗
+          Operations
         </a>
-        <div className="aside-note">
-          <span className="dot" /> npm ecosystem
-          <br />
-          <small>Evidence, before assumptions.</small>
-        </div>
       </aside>
       <main id="analysis">
         <header>
           <div>
-            <span className="eyebrow">SUPPLY CHAIN / PACKAGE INTELLIGENCE</span>
-            <h1>
-              Would you trust
-              <br />
-              this dependency?
-            </h1>
+            <span className="eyebrow">PACKAGE INTELLIGENCE</span>
+            <h1>Analyze a dependency</h1>
             <p>
               Inspect known advisories, release signals and the dependencies
               beneath them.
             </p>
           </div>
-          <span className="badge">OBSERVABLE RISK · EXPLAINED</span>
         </header>
         <form onSubmit={submit} className="scan-form">
           <label>
@@ -158,7 +142,7 @@ export default function App() {
             />
           </label>
           <button disabled={busy}>
-            {busy ? "Submitting…" : "Analyze package ↗"}
+            {busy ? "Submitting…" : "Analyze package"}
           </button>
         </form>
         <p className="notice">
@@ -173,7 +157,6 @@ export default function App() {
           >
             Use express@4.18.2
           </button>{" "}
-          Then select Analyze package.
         </p>
         {publicDemo() && (
           <p className="notice">
@@ -189,18 +172,12 @@ export default function App() {
         )}
         {!scanID ? (
           <section className="empty">
-            <span>01 — START WITH A QUESTION</span>
-            <h2>What does your next dependency bring with it?</h2>
+            <h2>Your analysis starts here</h2>
             <p>
-              Submit a pinned npm version to trace its graph and inspect
-              timestamped evidence. Reports support your investigation; they do
-              not certify safety.
+              Enter an npm package and exact version to explore advisories,
+              release history, and dependencies. Reports inform your review;
+              they do not certify safety.
             </p>
-            <div className="pill-row">
-              <span>Known advisories</span>
-              <span>Release history</span>
-              <span>Transitive exposure</span>
-            </div>
           </section>
         ) : (
           <>
@@ -341,7 +318,7 @@ export default function App() {
             <section id="findings" className="panel">
               <div className="section-title">
                 <div>
-                  <span className="eyebrow">02 / INVESTIGATE</span>
+                  <span className="eyebrow">EVIDENCE</span>
                   <h2>Evidence & findings</h2>
                 </div>
                 <span>{findings.length} findings</span>
@@ -440,7 +417,7 @@ export default function App() {
             <section id="graph" className="panel">
               <div className="section-title">
                 <div>
-                  <span className="eyebrow">03 / FOLLOW THE CONNECTIONS</span>
+                  <span className="eyebrow">DEPENDENCIES</span>
                   <h2>Dependency explorer</h2>
                 </div>
                 <span>Click a package to filter findings</span>

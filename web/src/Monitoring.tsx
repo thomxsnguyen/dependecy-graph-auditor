@@ -117,7 +117,7 @@ export function Monitoring({
       <section id="monitoring" className="panel">
         <div className="section-title">
           <div>
-            <span className="eyebrow">04 / KEEP WATCH</span>
+            <span className="eyebrow">MONITORING</span>
             <h2>Monitoring & history</h2>
           </div>
           <span>Recurring scans use pinned versions</span>

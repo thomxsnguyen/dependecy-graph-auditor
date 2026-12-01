@@ -24,8 +24,10 @@ in package metadata are never fetched; GitHub activity is optional and not enabl
 The predecessor is determined by publication time (version string breaks ties),
 not the highest semver. Insufficient cadence baseline or missing/invalid/future
 publication times make anomaly coverage unknown. Missing target publication data
-makes both history-based dimensions unknown. Source observations and configured
-thresholds are stored even when no rule fires. Changes to dependency ranges without
+makes both history-based dimensions unknown. Rule input observations and configured
+thresholds are stored even when no rule fires. To bound public-worker memory,
+retained history evidence includes the relevant publication window, latest release,
+deprecation and dependency/delta counts rather than every historical manifest. Changes to dependency ranges without
 added/removed names are not currently anomaly triggers.
 
 Example override (unspecified fields retain defaults):

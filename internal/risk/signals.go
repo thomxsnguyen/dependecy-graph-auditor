@@ -124,10 +124,20 @@ func (s Signals) Evaluate(ctx context.Context, node scan.Node, now time.Time) (E
 			selected = i
 		}
 	}
-	result.Observation = struct {
-		History History    `json:"history"`
-		Rules   Thresholds `json:"thresholds"`
-	}{history, rules}
+	// Keep the inputs needed to explain rules rather than retaining every
+	// historical manifest for every graph node until the report commits.
+	observation := map[string]any{"selected_version": node.Version, "versions_observed": len(history.Versions), "thresholds": rules, "deprecated": current.Deprecated, "dependency_count": len(current.Dependencies)}
+	if len(releases) > 0 {
+		observation["latest_publication"] = releases[len(releases)-1]
+	}
+	if selected >= 0 {
+		start := selected - rules.BaselineIntervals - 1
+		if start < 0 {
+			start = 0
+		}
+		observation["publication_window"] = append([]release{}, releases[start:selected+1]...)
+	}
+	result.Observation = observation
 	for _, dim := range []string{"maintenance", "release_anomalies"} {
 		result.Coverage[dim] = Coverage{Expected: 1, Observed: 1, State: "complete", Errors: []string{}}
 	}
@@ -165,6 +175,10 @@ func (s Signals) Evaluate(ctx context.Context, node scan.Node, now time.Time) (E
 		}
 		sort.Strings(added)
 		sort.Strings(removed)
+		observation["added_dependency_count"] = len(added)
+		observation["removed_dependency_count"] = len(removed)
+		observation["previous_version"] = releases[selected-1].Version
+		observation["previous_dependency_count"] = len(prior.Dependencies)
 		if (len(added) >= rules.DependencyDelta && float64(len(current.Dependencies)) >= rules.GrowthFactor*math.Max(1, float64(len(prior.Dependencies)))) || (len(removed) >= rules.DependencyDelta && len(removed)*2 >= len(prior.Dependencies)) {
 			add("release_anomalies", "dependency-change", "moderate", "This release changed its direct dependency set beyond the configured threshold. This is a review signal, not evidence of compromise.", map[string]any{"previous_version": releases[selected-1].Version, "added": added, "removed": removed, "thresholds": rules})
 		}
